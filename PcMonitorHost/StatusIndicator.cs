@@ -1,29 +1,36 @@
 namespace PcMonitorHost;
 
-/// <summary>
-/// Status indicator with colored dot and label for the status bar.
-/// </summary>
 internal sealed class StatusIndicator : Control
 {
     private readonly Label _label;
     private Color _dotColor = Color.Gray;
-    private string _text = "";
+    private string _text = string.Empty;
 
     public StatusIndicator()
     {
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.UserPaint |
+            ControlStyles.SupportsTransparentBackColor,
+            true);
+
+        DoubleBuffered = true;
         Height = 24;
-        Width = 180;
+        Width = 140;
+        BackColor = Color.Transparent;
 
         _label = new Label
         {
             AutoSize = false,
             Dock = DockStyle.Fill,
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-            ForeColor = Color.FromArgb(200, 200, 200),
+            Font = new Font("Consolas", 8F, FontStyle.Bold),
+            ForeColor = Color.FromArgb(200, 228, 255),
             TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(20, 0, 0, 0),
-            Text = ""
+            Padding = new Padding(24, 0, 0, 0),
+            BackColor = Color.Transparent,
+            Text = string.Empty
         };
 
         Controls.Add(_label);
@@ -44,22 +51,54 @@ internal sealed class StatusIndicator : Control
         get => _text;
         set
         {
-            _text = value;
-            _label.Text = value;
+            _text = value ?? string.Empty;
+            _label.Text = _text;
         }
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
 
-        // Draw dot
+        Rectangle pillRect = new Rectangle(0, 1, Width - 1, Height - 3);
+        using var backBrush = new SolidBrush(Color.FromArgb(5, 5, 15));
+        using var glowPen2 = new Pen(Color.FromArgb(12, 0, 200, 220), 3f);
+        using var glowPen1 = new Pen(Color.FromArgb(30, 0, 200, 220), 2f);
+        using var borderPen = new Pen(Color.FromArgb(0, 150, 180), 1f);
+        using var path = CreateRoundedRect(pillRect, 10);
+
+        e.Graphics.FillPath(backBrush, path);
+        e.Graphics.DrawPath(glowPen2, path);
+        e.Graphics.DrawPath(glowPen1, path);
+        e.Graphics.DrawPath(borderPen, path);
+
+        // Outer glow halo
+        using var outerGlowBrush = new SolidBrush(Color.FromArgb(25, _dotColor));
+        e.Graphics.FillEllipse(outerGlowBrush, 3, 3, 16, 16);
+
+        // Inner glow
+        using var glowBrush = new SolidBrush(Color.FromArgb(80, _dotColor));
+        e.Graphics.FillEllipse(glowBrush, 5, 5, 12, 12);
+
+        // Dot
         using var dotBrush = new SolidBrush(_dotColor);
-        g.FillEllipse(dotBrush, 4, 7, 10, 10);
+        e.Graphics.FillEllipse(dotBrush, 7, 7, 8, 8);
 
-        // Draw border around dot
-        using var pen = new Pen(Color.FromArgb(60, 60, 60), 1f);
-        g.DrawEllipse(pen, 4, 7, 10, 10);
+        using var dotBorderPen = new Pen(Color.FromArgb(3, 3, 8), 1f);
+        e.Graphics.DrawEllipse(dotBorderPen, 7, 7, 8, 8);
+    }
+
+    private static System.Drawing.Drawing2D.GraphicsPath CreateRoundedRect(Rectangle rect, int radius)
+    {
+        int diameter = radius * 2;
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+
+        path.AddArc(rect.X, rect.Y, diameter, diameter, 180, 90);
+        path.AddArc(rect.Right - diameter, rect.Y, diameter, diameter, 270, 90);
+        path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+
+        return path;
     }
 }

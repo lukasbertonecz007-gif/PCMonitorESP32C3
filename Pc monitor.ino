@@ -34,6 +34,11 @@ constexpr uint32_t OVERLOAD_HOLD_MS = 1600;
 constexpr uint32_t OVERLOAD_COOLDOWN_MS = 60000;
 constexpr uint32_t OVERLOAD_ALERT_MS = 2600;
 constexpr uint32_t OVERLOAD_BLINK_MS = 280;
+constexpr float POWER_COLOR_SMOOTH_ALPHA = 0.16f;
+constexpr float POWER_SCALE_RISE_ALPHA = 0.08f;
+constexpr float POWER_SCALE_FALL_ALPHA = 0.012f;
+constexpr float POWER_REFERENCE_MIN_W = 220.0f;
+constexpr float POWER_REFERENCE_HEADROOM = 1.20f;
 
 constexpr uint8_t DISPLAY_ROTATION = 1;  // 320x240 landscape (rotated 180 deg from mode 3)
 constexpr uint16_t SCREEN_W = 320;
@@ -60,7 +65,7 @@ constexpr uint16_t COLOR_UP = 0x001F;
 constexpr uint16_t COLOR_BLACK = 0x0000;
 
 constexpr int ROW_START_Y = 8;
-constexpr int ROW_STEP = 28;
+constexpr int ROW_STEP = 24;
 constexpr int LABEL_X = 6;
 constexpr int LABEL_W = 58;
 constexpr int LEFT_X = 70;
@@ -69,9 +74,9 @@ constexpr int CELL_W = 118;
 constexpr int CELL_H = 18;
 
 constexpr int GRAPH_X = 2;
-constexpr int GRAPH_Y = 88;
+constexpr int GRAPH_Y = 104;
 constexpr int GRAPH_W = 316;
-constexpr int GRAPH_H = 62;
+constexpr int GRAPH_H = 48;
 constexpr int GRAPH_INNER_X = GRAPH_X + 3;
 constexpr int GRAPH_INNER_Y = GRAPH_Y + 13;
 constexpr int GRAPH_INNER_W = GRAPH_W - 6;
@@ -101,6 +106,18 @@ constexpr int CPU_GRID_X = CPU_PANEL_X + 6;
 constexpr int CPU_GRID_Y = BOTTOM_Y + 16;
 constexpr int CPU_GRID_W = CPU_PANEL_W - 12;
 constexpr int CPU_GRID_H = BOTTOM_H - 20;
+constexpr int POWER_INNER_X = POWER_PANEL_X + 4;
+constexpr int POWER_INNER_Y = BOTTOM_Y + 12;
+constexpr int POWER_INNER_W = POWER_PANEL_W - 8;
+constexpr int POWER_INNER_H = BOTTOM_H - 20;
+constexpr int POWER_VALUE_H = 28;
+constexpr int POWER_SUBTEXT_H = 10;
+constexpr int POWER_VALUE_Y = POWER_INNER_Y + 4;
+constexpr int POWER_SUBTEXT_Y = POWER_VALUE_Y + POWER_VALUE_H + 2;
+constexpr int POWER_BAR_X = POWER_INNER_X + 10;
+constexpr int POWER_BAR_Y = POWER_SUBTEXT_Y + POWER_SUBTEXT_H + 4;
+constexpr int POWER_BAR_W = POWER_INNER_W - 20;
+constexpr int POWER_BAR_H = 10;
 
 class LGFX : public lgfx::LGFX_Device {
   lgfx::Panel_ILI9341 _panel_instance;
@@ -171,6 +188,9 @@ struct Telemetry {
 
   float gpuUsage = -1.0f;
   float gpuTemp = -1.0f;
+  float gpuMemoryUsagePercent = -1.0f;
+  float gpuMemoryUsedGb = -1.0f;
+  float gpuMemoryTotalGb = -1.0f;
 
   float netDownMBps = -1.0f;
   float netUpMBps = -1.0f;
@@ -193,6 +213,9 @@ struct SmoothState {
   float ramTotalGb = -1.0f;
   float gpuUsage = -1.0f;
   float gpuTemp = -1.0f;
+  float gpuMemoryUsagePercent = -1.0f;
+  float gpuMemoryUsedGb = -1.0f;
+  float gpuMemoryTotalGb = -1.0f;
   float netDownMBps = -1.0f;
   float netUpMBps = -1.0f;
   float totalPowerW = -1.0f;
@@ -210,9 +233,16 @@ struct RenderCache {
   int16_t gpuUsage = CACHE_EMPTY;
   int16_t gpuTemp = CACHE_EMPTY;
   int16_t power = CACHE_EMPTY;
+  int16_t vramUsage = CACHE_EMPTY;
+  int16_t vramUsed = CACHE_EMPTY;
+  int16_t vramTotal = CACHE_EMPTY;
+  uint16_t powerBarFill = TILE_CACHE_EMPTY;
+  uint16_t powerColor = COLOR_TEXT_DIM;
   uint32_t cpuInfoHash = 0;
   uint32_t netLegendHash = 0;
   uint32_t diskLegendHash = 0;
+  uint32_t powerLabelHash = 0;
+  uint32_t vramLabelHash = 0;
   uint32_t cpuGridLayoutHash = 0;
   bool cpuGridValid = false;
   uint16_t cpuTileLoadCache[MAX_THREAD_TILES]{};
@@ -228,7 +258,8 @@ float upHistory[NET_POINTS];
 float diskHistory[MAX_DISKS_PACKET][NET_POINTS];
 int historyCount = 0;
 uint32_t lastGraphSampleMs = 0;
-float dynamicPowerScaleW = 260.0f;
+float dynamicPowerScaleW = POWER_REFERENCE_MIN_W;
+float powerColorRatioState = -1.0f;
 
 char serialBuffer[SERIAL_BUFFER_SIZE];
 size_t serialPos = 0;
@@ -271,6 +302,7 @@ void drawOverloadAlert(bool force);
 void parseDiskUsages(const char* text, Telemetry& parsed);
 void drawDiskLegend(const char* legend, bool dim);
 void drawDiskPanel(bool stale, bool force);
+void updateVramGbCell(int x, int y, int16_t usedTenths, int16_t totalTenths, bool force);
 uint16_t crc16Ccitt(const uint8_t* data, size_t len);
 bool validateCrc(char* line);
 void drawConnectionIndicator(bool stale, bool force);
@@ -307,6 +339,8 @@ void setup() {
   drawStaticLayout();
   resetHistory();
   renderCache = RenderCache();
+  dynamicPowerScaleW = POWER_REFERENCE_MIN_W;
+  powerColorRatioState = -1.0f;
   for (int i = 0; i < MAX_THREAD_TILES; i++) {
     renderCache.cpuTileLoadCache[i] = TILE_CACHE_EMPTY;
     cpuTileSmoothLoad[i] = -1.0f;
@@ -433,6 +467,18 @@ void processLine(char* line) {
     }
     if (strcmp(key, "gt") == 0) {
       parsed.gpuTemp = value;
+      continue;
+    }
+    if (strcmp(key, "vp") == 0) {
+      parsed.gpuMemoryUsagePercent = value;
+      continue;
+    }
+    if (strcmp(key, "vu") == 0) {
+      parsed.gpuMemoryUsedGb = value;
+      continue;
+    }
+    if (strcmp(key, "vt") == 0) {
+      parsed.gpuMemoryTotalGb = value;
       continue;
     }
     if (strcmp(key, "nd") == 0) {
@@ -605,6 +651,8 @@ void drawDynamic(bool force) {
 
   if (hardReset) {
     renderCache = RenderCache();
+    dynamicPowerScaleW = POWER_REFERENCE_MIN_W;
+    powerColorRatioState = -1.0f;
     for (int i = 0; i < MAX_THREAD_TILES; i++) {
       renderCache.cpuTileLoadCache[i] = TILE_CACHE_EMPTY;
       cpuTileSmoothLoad[i] = -1.0f;
@@ -892,6 +940,7 @@ void drawStaticLayout() {
   drawRowSkeleton(ROW_START_Y, "CPU");
   drawRowSkeleton(ROW_START_Y + ROW_STEP, "GPU");
   drawRowSkeleton(ROW_START_Y + ROW_STEP * 2, "RAM");
+  drawRowSkeleton(ROW_START_Y + ROW_STEP * 3, "VRAM");
 
   drawNetworkSkeleton();
   drawBottomSkeleton();
@@ -932,6 +981,8 @@ void drawBottomSkeleton() {
   tft.fillRect(POWER_PANEL_X, BOTTOM_Y, POWER_PANEL_W, BOTTOM_H, COLOR_PANEL);
   tft.drawRect(POWER_PANEL_X, BOTTOM_Y, POWER_PANEL_W, BOTTOM_H, COLOR_BORDER);
   drawCenteredText(POWER_PANEL_X + 4, BOTTOM_Y + 2, POWER_PANEL_W - 18, 10, "TOTAL POWER", 1, COLOR_TEXT_DIM, COLOR_PANEL);
+
+  tft.fillRect(POWER_INNER_X, POWER_INNER_Y, POWER_INNER_W, POWER_INNER_H, COLOR_PANEL);
 }
 
 void updateSmoothedValues(bool stale, bool force) {
@@ -943,6 +994,9 @@ void updateSmoothedValues(bool stale, bool force) {
   float cpuTempTarget = stale ? -1.0f : telemetry.cpuTemp;
   float gpuTarget = stale ? -1.0f : telemetry.gpuUsage;
   float gpuTempTarget = stale ? -1.0f : telemetry.gpuTemp;
+  float gpuMemoryUsageTarget = stale ? -1.0f : telemetry.gpuMemoryUsagePercent;
+  float gpuMemoryUsedTarget = stale ? -1.0f : telemetry.gpuMemoryUsedGb;
+  float gpuMemoryTotalTarget = stale ? -1.0f : telemetry.gpuMemoryTotalGb;
   float ramTarget = stale ? -1.0f : telemetry.ramUsage;
   float ramUsedTarget = stale ? -1.0f : telemetry.ramUsedGb;
   float ramTotalTarget = stale ? -1.0f : telemetry.ramTotalGb;
@@ -955,6 +1009,9 @@ void updateSmoothedValues(bool stale, bool force) {
 
   smoothState.gpuUsage = smoothValue(smoothState.gpuUsage, gpuTarget, 0.24f, force);
   smoothState.gpuTemp = smoothValue(smoothState.gpuTemp, gpuTempTarget, 0.20f, force);
+  smoothState.gpuMemoryUsagePercent = smoothValue(smoothState.gpuMemoryUsagePercent, gpuMemoryUsageTarget, 0.20f, force);
+  smoothState.gpuMemoryUsedGb = smoothValue(smoothState.gpuMemoryUsedGb, gpuMemoryUsedTarget, 0.16f, force);
+  smoothState.gpuMemoryTotalGb = smoothValue(smoothState.gpuMemoryTotalGb, gpuMemoryTotalTarget, 0.14f, force);
 
   smoothState.ramUsage = smoothValue(smoothState.ramUsage, ramTarget, 0.22f, force);
   smoothState.ramUsedGb = smoothValue(smoothState.ramUsedGb, ramUsedTarget, 0.18f, force);
@@ -963,7 +1020,7 @@ void updateSmoothedValues(bool stale, bool force) {
   smoothState.netDownMBps = smoothValue(smoothState.netDownMBps, downTarget, 0.26f, force);
   smoothState.netUpMBps = smoothValue(smoothState.netUpMBps, upTarget, 0.26f, force);
 
-  smoothState.totalPowerW = smoothValue(smoothState.totalPowerW, powerTarget, 0.20f, force);
+  smoothState.totalPowerW = smoothValue(smoothState.totalPowerW, powerTarget, 0.12f, force);
 }
 
 void updateRows(bool force) {
@@ -977,6 +1034,10 @@ void updateRows(bool force) {
   int16_t ramUsed = quantizeRounded(smoothState.ramUsedGb, 0.0f, 512.0f);
   int16_t ramTotal = quantizeRounded(smoothState.ramTotalGb, 0.0f, 512.0f);
 
+  int16_t vramUsage = quantizeRounded(smoothState.gpuMemoryUsagePercent, 0.0f, 100.0f);
+  int16_t vramUsed = quantizeRounded(smoothState.gpuMemoryUsedGb * 10.0f, 0.0f, 5120.0f);
+  int16_t vramTotal = quantizeRounded(smoothState.gpuMemoryTotalGb * 10.0f, 0.0f, 5120.0f);
+
   updateMetricCell(LEFT_X, ROW_START_Y, cpuUsage, renderCache.cpuUsage, MetricPercent, force);
   updateMetricCell(RIGHT_X, ROW_START_Y, cpuTemp, renderCache.cpuTemp, MetricTemperature, force);
 
@@ -985,6 +1046,9 @@ void updateRows(bool force) {
 
   updateMetricCell(LEFT_X, ROW_START_Y + ROW_STEP * 2, ramUsage, renderCache.ramUsage, MetricPercent, force);
   updateRamTotalCell(RIGHT_X, ROW_START_Y + ROW_STEP * 2, ramUsed, ramTotal, force);
+
+  updateMetricCell(LEFT_X, ROW_START_Y + ROW_STEP * 3, vramUsage, renderCache.vramUsage, MetricPercent, force);
+  updateVramGbCell(RIGHT_X, ROW_START_Y + ROW_STEP * 3, vramUsed, vramTotal, force);
 }
 
 void updateMetricCell(int x, int y, int16_t valueTenths, int16_t& cachedValue, MetricKind kind, bool force) {
@@ -1029,6 +1093,29 @@ void updateRamTotalCell(int x, int y, int16_t usedTenths, int16_t totalTenths, b
   int used = static_cast<int>(usedTenths);
   int total = static_cast<int>(totalTenths);
   snprintf(text, sizeof(text), "%d/%dG", used, total);
+
+  tft.fillRect(x + 1, y + 1, CELL_W - 2, CELL_H - 2, COLOR_CARD);
+  drawCenteredText(x + 1, y + 1, CELL_W - 2, CELL_H - 2, text, 2, COLOR_TEXT, COLOR_CARD);
+}
+
+void updateVramGbCell(int x, int y, int16_t usedTenths, int16_t totalTenths, bool force) {
+  if (!force && renderCache.vramUsed == usedTenths && renderCache.vramTotal == totalTenths) {
+    return;
+  }
+  renderCache.vramUsed = usedTenths;
+  renderCache.vramTotal = totalTenths;
+
+  char text[18];
+  if (usedTenths == CACHE_EMPTY || totalTenths == CACHE_EMPTY) {
+    strcpy(text, "N/A");
+    tft.fillRect(x + 1, y + 1, CELL_W - 2, CELL_H - 2, COLOR_CARD);
+    drawCenteredText(x + 1, y + 1, CELL_W - 2, CELL_H - 2, text, 2, COLOR_TEXT_DIM, COLOR_CARD);
+    return;
+  }
+
+  snprintf(text, sizeof(text), "%d.%d/%d.%dG",
+    usedTenths / 10, usedTenths % 10,
+    totalTenths / 10, totalTenths % 10);
 
   tft.fillRect(x + 1, y + 1, CELL_W - 2, CELL_H - 2, COLOR_CARD);
   drawCenteredText(x + 1, y + 1, CELL_W - 2, CELL_H - 2, text, 2, COLOR_TEXT, COLOR_CARD);
@@ -1117,7 +1204,6 @@ void drawThreadTiles(bool stale, bool force) {
     }
   }
 
-  // Always use sprite for double-buffering when available (eliminates tearing/artifacts).
   bool useSprite = cpuTilesSpriteReady;
   if (useSprite) {
     cpuTilesSprite.fillScreen(COLOR_PANEL);
@@ -1179,7 +1265,7 @@ void drawThreadTiles(bool stale, bool force) {
     uint16_t cacheLevel = TILE_CACHE_EMPTY;
     if (smoothedLoad >= 0.0f) {
       displayLoad = min(100.0f, max(0.0f, smoothedLoad));
-      cacheLevel = static_cast<uint16_t>(displayLoad * 2.0f + 0.5f);  // 0.5% steps
+      cacheLevel = static_cast<uint16_t>(displayLoad * 2.0f + 0.5f);
       if (cacheLevel > 200) {
         cacheLevel = 200;
       }
@@ -1273,41 +1359,61 @@ uint32_t hashCpuInfo(bool stale) {
 
 void updatePowerPanel(bool force) {
   int16_t powerTenths = quantizeRounded(smoothState.totalPowerW, 0.0f, 3000.0f);
-  if (!force && renderCache.power == powerTenths) {
-    return;
-  }
-  renderCache.power = powerTenths;
-
-  int boxX = POWER_PANEL_X + 4;
-  int boxY = BOTTOM_Y + 20;
-  int boxW = POWER_PANEL_W - 8;
-  int boxH = BOTTOM_H - 26;
-  if (force) {
-    tft.fillRect(boxX, boxY, boxW, boxH, COLOR_PANEL);
-  } else {
-    int textBandH = 30;
-    int textBandY = boxY + (boxH - textBandH) / 2;
-    tft.fillRect(boxX, textBandY, boxW, textBandH, COLOR_PANEL);
-  }
-
-  char text[16];
+  float powerRatio = 0.0f;
   uint16_t textColor = COLOR_TEXT_DIM;
-  if (powerTenths == CACHE_EMPTY) {
-    strcpy(text, "N/A");
-  } else {
+  if (powerTenths != CACHE_EMPTY) {
     float powerW = static_cast<float>(powerTenths);
+
+    float riseTarget = max(POWER_REFERENCE_MIN_W, powerW);
     if (powerW > dynamicPowerScaleW) {
-      dynamicPowerScaleW = powerW;
+      dynamicPowerScaleW += (riseTarget - dynamicPowerScaleW) * POWER_SCALE_RISE_ALPHA;
+      if (dynamicPowerScaleW < powerW) {
+        dynamicPowerScaleW = powerW;
+      }
     } else {
-      dynamicPowerScaleW = max(220.0f, dynamicPowerScaleW - 0.18f);
+      float fallTarget = max(POWER_REFERENCE_MIN_W, powerW);
+      dynamicPowerScaleW += (fallTarget - dynamicPowerScaleW) * POWER_SCALE_FALL_ALPHA;
+      if (dynamicPowerScaleW < POWER_REFERENCE_MIN_W) {
+        dynamicPowerScaleW = POWER_REFERENCE_MIN_W;
+      }
     }
 
-    float refMaxW = max(250.0f, dynamicPowerScaleW * 1.20f);
-    textColor = usageGradientColor(powerW / refMaxW);
-    snprintf(text, sizeof(text), "%dW", static_cast<int>(powerW + 0.5f));
+    float refMaxW = max(250.0f, dynamicPowerScaleW * POWER_REFERENCE_HEADROOM);
+    powerRatio = powerW / refMaxW;
+    if (powerColorRatioState < 0.0f) {
+      powerColorRatioState = powerRatio;
+    } else {
+      powerColorRatioState += (powerRatio - powerColorRatioState) * POWER_COLOR_SMOOTH_ALPHA;
+    }
+    textColor = usageGradientColor(powerColorRatioState);
+  } else {
+    powerColorRatioState = -1.0f;
+    dynamicPowerScaleW += (POWER_REFERENCE_MIN_W - dynamicPowerScaleW) * 0.08f;
+    if (dynamicPowerScaleW < POWER_REFERENCE_MIN_W) {
+      dynamicPowerScaleW = POWER_REFERENCE_MIN_W;
+    }
   }
 
-  drawCenteredText(boxX, boxY, boxW, boxH, text, 3, textColor, COLOR_PANEL);
+  bool needsMain = force ||
+                   renderCache.power != powerTenths ||
+                   renderCache.powerColor != textColor;
+  renderCache.power = powerTenths;
+  renderCache.powerColor = textColor;
+
+  if (needsMain) {
+    char text[16];
+
+    if (powerTenths == CACHE_EMPTY) {
+      strcpy(text, "N/A");
+      textColor = COLOR_TEXT_DIM;
+    } else {
+      snprintf(text, sizeof(text), "%dW", powerTenths);
+    }
+
+    tft.fillRect(POWER_INNER_X, POWER_INNER_Y, POWER_INNER_W, POWER_INNER_H, COLOR_PANEL);
+    drawCenteredText(POWER_INNER_X, POWER_INNER_Y, POWER_INNER_W, POWER_INNER_H, text, 4, textColor, COLOR_PANEL);
+  }
+
 }
 
 void updateNetworkGraph(bool stale, bool force) {
@@ -1472,14 +1578,14 @@ void drawDiskPanel(bool stale, bool force) {
   }
 
   constexpr uint16_t diskColors[8] = {
-    0xF800,  // red
-    0x07E0,  // green
-    0x001F,  // blue
-    0xFFE0,  // yellow
-    0xF81F,  // magenta
-    0x07FF,  // cyan
-    0xFD20,  // orange
-    0xFFFF   // white
+    0xF800,
+    0x07E0,
+    0x001F,
+    0xFFE0,
+    0xF81F,
+    0x07FF,
+    0xFD20,
+    0xFFFF
   };
 
   int plotW = DISK_PLOT_W;
@@ -1495,7 +1601,7 @@ void drawDiskPanel(bool stale, bool force) {
     lines = MAX_DISKS_PACKET;
   }
   if (lines > 5) {
-    lines = 5;  // readability on 240p
+    lines = 5;
   }
 
   float step = static_cast<float>(plotW - 1) / static_cast<float>(NET_POINTS - 1);

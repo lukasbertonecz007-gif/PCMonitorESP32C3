@@ -22,6 +22,9 @@ internal static class SerialPacketFormatter
         Append(builder, "rt", sample.RamTotalGb);
         Append(builder, "gu", sample.GpuUsagePercent);
         Append(builder, "gt", sample.GpuTempC);
+        Append(builder, "vp", sample.GpuMemoryUsagePercent);
+        Append(builder, "vu", sample.GpuMemoryUsedGb);
+        Append(builder, "vt", sample.GpuMemoryTotalGb);
         Append(builder, "nd", sample.NetDownloadMBps);
         Append(builder, "nu", sample.NetUploadMBps);
         AppendDiskUsages(builder, sample.DiskUsages);

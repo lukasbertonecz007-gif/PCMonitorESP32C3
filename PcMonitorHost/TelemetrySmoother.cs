@@ -30,6 +30,9 @@ internal sealed class TelemetrySmoother
                 RamTotalGb = raw.RamTotalGb,
                 GpuUsagePercent = raw.GpuUsagePercent,
                 GpuTempC = raw.GpuTempC,
+                GpuMemoryUsagePercent = raw.GpuMemoryUsagePercent,
+                GpuMemoryUsedGb = raw.GpuMemoryUsedGb,
+                GpuMemoryTotalGb = raw.GpuMemoryTotalGb,
                 NetDownloadMBps = raw.NetDownloadMBps,
                 NetUploadMBps = raw.NetUploadMBps,
                 DiskUsages = raw.DiskUsages,
@@ -46,6 +49,9 @@ internal sealed class TelemetrySmoother
         float ramTotal = BlendValue(_state.RamTotalGb, raw.RamTotalGb, DataAlpha);
         float gpu = BlendPercent(_state.GpuUsagePercent, raw.GpuUsagePercent, UsageAlpha);
         float gpuTemp = BlendValue(_state.GpuTempC, raw.GpuTempC, TempAlpha);
+        float vramPercent = BlendPercent(_state.GpuMemoryUsagePercent, raw.GpuMemoryUsagePercent, UsageAlpha);
+        float vramUsed = BlendValue(_state.GpuMemoryUsedGb, raw.GpuMemoryUsedGb, DataAlpha);
+        float vramTotal = BlendValue(_state.GpuMemoryTotalGb, raw.GpuMemoryTotalGb, DataAlpha);
         float netDownload = BlendValue(_state.NetDownloadMBps, raw.NetDownloadMBps, NetworkAlpha);
         float netUpload = BlendValue(_state.NetUploadMBps, raw.NetUploadMBps, NetworkAlpha);
         float totalPower = BlendValue(_state.TotalPowerW, raw.TotalPowerW, PowerAlpha);
@@ -63,6 +69,9 @@ internal sealed class TelemetrySmoother
             RamTotalGb = ramTotal,
             GpuUsagePercent = gpu,
             GpuTempC = gpuTemp,
+            GpuMemoryUsagePercent = vramPercent,
+            GpuMemoryUsedGb = vramUsed,
+            GpuMemoryTotalGb = vramTotal,
             NetDownloadMBps = netDownload,
             NetUploadMBps = netUpload,
             DiskUsages = raw.DiskUsages,
