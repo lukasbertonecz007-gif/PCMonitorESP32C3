@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Management;
@@ -35,6 +36,8 @@ internal sealed class HardwareMonitorService : IDisposable
     private IReadOnlyList<DiskUsageSample> _cachedDiskUsages = Array.Empty<DiskUsageSample>();
     private Task<IReadOnlyList<DiskUsageSample>>? _diskQueryTask;
     private DateTime _diskQueryStartedUtc = DateTime.MinValue;
+    private DateTime _lastPageFileSnapshotUtc = DateTime.MinValue;
+    private (float UsedGb, float TotalGb, float UsagePercent) _cachedPageFileUsage = (float.NaN, float.NaN, float.NaN);
     private bool _disposed;
 
     private bool _fallbackCpuInfoLoaded;
@@ -43,7 +46,15 @@ internal sealed class HardwareMonitorService : IDisposable
 
     private const double BytesPerGiB = 1024d * 1024d * 1024d;
     private static readonly TimeSpan DiskSnapshotInterval = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan DiskQueryTimeout = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan PageFileSnapshotInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan Gpu3dCounterRefreshInterval = TimeSpan.FromSeconds(15);
+
+    // PDH performance counters for GPU 3D engine utilisation (matches Task Manager).
+    private readonly object _pdhLock = new();
+    private PerformanceCounter[]? _gpu3dCounters;
+    private DateTime _gpu3dCountersRefreshed = DateTime.MinValue;
+    private float _lastGpu3dPdh = float.NaN;
+    private bool _pdhRefreshRunning;
 
     public HardwareMonitorService()
     {
@@ -59,6 +70,15 @@ internal sealed class HardwareMonitorService : IDisposable
 
         _computer.Open();
         LoadFallbackCpuInfo();
+
+        // Pre-warm PDH counters in background so first ReadSample doesn't stall.
+        // The prime call inside RefreshGpu3dCounters seeds the delta window;
+        // useful readings are available from the second ReadSample onward.
+        lock (_pdhLock)
+        {
+            _pdhRefreshRunning = true;
+        }
+        Task.Run(RefreshGpu3dCounters);
     }
 
     public void SetTempPreferences(CpuTempPreference cpuPreference, GpuTempPreference gpuPreference)
@@ -81,6 +101,9 @@ internal sealed class HardwareMonitorService : IDisposable
         float ramUsage = float.NaN;
         float ramUsedGb = float.NaN;
         float ramAvailableGb = float.NaN;
+        float virtualMemoryUsage = float.NaN;
+        float virtualMemoryUsedGb = float.NaN;
+        float virtualMemoryTotalGb = float.NaN;
 
         float gpuUsage = float.NaN;
         float gpuTemp = float.NaN;
@@ -224,10 +247,23 @@ internal sealed class HardwareMonitorService : IDisposable
             ramUsage = osRamUsage;
         }
 
+        if (TryReadPageFileUsage(out float osVirtualUsedGb, out float osVirtualTotalGb, out float osVirtualUsage))
+        {
+            virtualMemoryUsedGb = osVirtualUsedGb;
+            virtualMemoryTotalGb = osVirtualTotalGb;
+            virtualMemoryUsage = osVirtualUsage;
+        }
+
         // Direct fallback scan for NVIDIA GPU memory sensors by exact known names.
         // This runs after the main traverse and only fills missing values, so it
         // doesn't override values already read by the scoring path.
         ScanNvidiaMemorySensors(ref gpuMemoryUsedGb, ref gpuMemoryTotalGb, ref gpuMemoryUsage);
+
+        // Override GPU utilisation with Windows PDH counter (same source as Task Manager).
+        // LHM's NVML "GPU Core" sensor often underreports real 3D workload on NVIDIA cards.
+        float pdhGpuUsage = ReadGpu3dUtilizationPdh();
+        if (!float.IsNaN(pdhGpuUsage))
+            gpuUsage = pdhGpuUsage;
 
         FinalizeGpuMemoryTelemetry(ref gpuMemoryUsedGb, ref gpuMemoryTotalGb, ref gpuMemoryUsage);
 
@@ -244,6 +280,9 @@ internal sealed class HardwareMonitorService : IDisposable
             RamUsagePercent = SanitizePercent(ramUsage),
             RamUsedGb = SanitizeValue(ramUsedGb),
             RamTotalGb = SanitizeValue(ramTotalGb),
+            VirtualMemoryUsagePercent = SanitizePercent(virtualMemoryUsage),
+            VirtualMemoryUsedGb = SanitizeValue(virtualMemoryUsedGb),
+            VirtualMemoryTotalGb = SanitizeValue(virtualMemoryTotalGb),
             GpuUsagePercent = SanitizePercent(gpuUsage),
             GpuTempC = SanitizeTemp(gpuTemp),
             GpuMemoryUsagePercent = SanitizePercent(gpuMemoryUsage),
@@ -265,8 +304,24 @@ internal sealed class HardwareMonitorService : IDisposable
             return;
         }
 
+        PerformanceCounter[]? countersToDispose;
+        lock (_pdhLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            countersToDispose = _gpu3dCounters;
+            _gpu3dCounters = null;
+            _pdhRefreshRunning = false;
+        }
+        if (countersToDispose != null)
+            foreach (PerformanceCounter c in countersToDispose)
+                c.Dispose();
+
         _computer.Close();
-        _disposed = true;
     }
 
     /// <summary>Returns a human-readable dump of all GPU sensor names, types and current values.
@@ -300,6 +355,19 @@ internal sealed class HardwareMonitorService : IDisposable
         {
             DumpGpuSensorsRecursive(sub, sb);
         }
+    }
+
+    public string GetGpu3dPdhDebugLine()
+    {
+        float last;
+        int count;
+        lock (_pdhLock)
+        {
+            last = _lastGpu3dPdh;
+            count = _gpu3dCounters?.Length ?? 0;
+        }
+        string val = float.IsNaN(last) ? "N/A" : $"{last:0.00}";
+        return $"  [PDH GPU 3D]  {val,6}%   ({count} čítačů engtype_3D)";
     }
 
     /// <summary>
@@ -757,6 +825,102 @@ internal sealed class HardwareMonitorService : IDisposable
                     preference);
             }
         }
+    }
+
+    // ─── PDH GPU 3D Utilisation ───────────────────────────────────────────────
+
+    private void RefreshGpu3dCounters()
+    {
+        PerformanceCounter[]? newCounters = null;
+        try
+        {
+            var cat = new PerformanceCounterCategory("GPU Engine");
+            string[] instanceNames = cat.GetInstanceNames()
+                .Where(n => n.IndexOf("engtype_3D", StringComparison.OrdinalIgnoreCase) >= 0)
+                .ToArray();
+
+            if (instanceNames.Length > 0)
+            {
+                var list = new List<PerformanceCounter>(instanceNames.Length);
+                foreach (string inst in instanceNames)
+                {
+                    try
+                    {
+                        var pc = new PerformanceCounter("GPU Engine", "Utilization Percentage", inst, readOnly: true);
+                        pc.NextValue(); // prime — first call always returns 0
+                        list.Add(pc);
+                    }
+                    catch { /* instance may have disappeared */ }
+                }
+                newCounters = list.Count > 0 ? list.ToArray() : null;
+            }
+        }
+        catch { /* GPU Engine category not available */ }
+
+        // Swap under lock; dispose old counters outside lock to avoid holding it during Dispose.
+        PerformanceCounter[]? oldCounters = null;
+        PerformanceCounter[]? rejectedCounters = null;
+        lock (_pdhLock)
+        {
+            if (_disposed)
+            {
+                rejectedCounters = newCounters;
+            }
+            else
+            {
+                oldCounters = _gpu3dCounters;
+                _gpu3dCounters = newCounters;
+                _gpu3dCountersRefreshed = DateTime.UtcNow;
+            }
+
+            _pdhRefreshRunning = false;
+        }
+
+        if (oldCounters != null)
+            foreach (PerformanceCounter c in oldCounters)
+                c.Dispose();
+
+        if (rejectedCounters != null)
+            foreach (PerformanceCounter c in rejectedCounters)
+                c.Dispose();
+    }
+
+    private float ReadGpu3dUtilizationPdh()
+    {
+        // Schedule a background refresh if the counters are stale — never block ReadSample.
+        bool needsRefresh;
+        lock (_pdhLock)
+        {
+            needsRefresh = !_disposed
+                           && DateTime.UtcNow - _gpu3dCountersRefreshed >= Gpu3dCounterRefreshInterval
+                           && !_pdhRefreshRunning;
+            if (needsRefresh)
+                _pdhRefreshRunning = true;
+        }
+
+        if (needsRefresh)
+            Task.Run(RefreshGpu3dCounters);
+
+        // Take a snapshot of the counter array under lock to avoid torn reads.
+        PerformanceCounter[]? counters;
+        lock (_pdhLock)
+        {
+            counters = _gpu3dCounters;
+        }
+
+        if (counters == null || counters.Length == 0)
+            return float.NaN;
+
+        float total = 0f;
+        foreach (PerformanceCounter c in counters)
+        {
+            try { total += c.NextValue(); }
+            catch { /* instance may have gone away */ }
+        }
+
+        float result = Math.Min(100f, total);
+        lock (_pdhLock) { _lastGpu3dPdh = result; }
+        return result;
     }
 
     private static bool IsGpuCoreLoadSensor(ISensor sensor)
@@ -1459,11 +1623,8 @@ internal sealed class HardwareMonitorService : IDisposable
 
         if (_diskQueryTask is not null)
         {
-            if (now - _diskQueryStartedUtc > DiskQueryTimeout)
-            {
-                _diskQueryTask = null;
-            }
-
+            // If WMI stalls, keep the original task reference and return cached
+            // values instead of spawning more background WMI queries.
             return _cachedDiskUsages;
         }
 
@@ -1488,39 +1649,43 @@ internal sealed class HardwareMonitorService : IDisposable
         {
             using var searcher = new ManagementObjectSearcher(
                 "SELECT Name, PercentDiskTime FROM Win32_PerfFormattedData_PerfDisk_LogicalDisk WHERE Name <> '_Total'");
+            using ManagementObjectCollection results = searcher.Get();
 
-            foreach (ManagementObject item in searcher.Get())
+            foreach (ManagementObject item in results)
             {
-                string? name = item["Name"]?.ToString();
-                if (string.IsNullOrWhiteSpace(name))
+                using (item)
                 {
-                    continue;
-                }
+                    string? name = item["Name"]?.ToString();
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        continue;
+                    }
 
-                string label = NormalizeDiskLabel(name, list.Count);
-                if (string.IsNullOrWhiteSpace(label))
-                {
-                    continue;
-                }
+                    string label = NormalizeDiskLabel(name, list.Count);
+                    if (string.IsNullOrWhiteSpace(label))
+                    {
+                        continue;
+                    }
 
-                if (filterByAllowedLabels && !allowedLabels.Contains(label))
-                {
-                    continue;
-                }
+                    if (filterByAllowedLabels && !allowedLabels.Contains(label))
+                    {
+                        continue;
+                    }
 
-                object? rawPercent = item["PercentDiskTime"];
-                if (rawPercent is null)
-                {
-                    continue;
-                }
+                    object? rawPercent = item["PercentDiskTime"];
+                    if (rawPercent is null)
+                    {
+                        continue;
+                    }
 
-                float usage = SanitizePercent(Convert.ToSingle(rawPercent, CultureInfo.InvariantCulture));
-                if (usage < 0f)
-                {
-                    continue;
-                }
+                    float usage = SanitizePercent(Convert.ToSingle(rawPercent, CultureInfo.InvariantCulture));
+                    if (usage < 0f)
+                    {
+                        continue;
+                    }
 
-                list.Add(new DiskUsageSample(label, usage));
+                    list.Add(new DiskUsageSample(label, usage));
+                }
             }
         }
         catch
@@ -1836,19 +2001,23 @@ internal sealed class HardwareMonitorService : IDisposable
         {
             using var searcher = new ManagementObjectSearcher(
                 "SELECT NumberOfCores, NumberOfLogicalProcessors FROM Win32_Processor");
+            using ManagementObjectCollection results = searcher.Get();
 
             int cores = 0;
             int threads = 0;
-            foreach (ManagementObject cpu in searcher.Get())
+            foreach (ManagementObject cpu in results)
             {
-                if (cpu["NumberOfCores"] is not null)
+                using (cpu)
                 {
-                    cores += Convert.ToInt32(cpu["NumberOfCores"], CultureInfo.InvariantCulture);
-                }
+                    if (cpu["NumberOfCores"] is not null)
+                    {
+                        cores += Convert.ToInt32(cpu["NumberOfCores"], CultureInfo.InvariantCulture);
+                    }
 
-                if (cpu["NumberOfLogicalProcessors"] is not null)
-                {
-                    threads += Convert.ToInt32(cpu["NumberOfLogicalProcessors"], CultureInfo.InvariantCulture);
+                    if (cpu["NumberOfLogicalProcessors"] is not null)
+                    {
+                        threads += Convert.ToInt32(cpu["NumberOfLogicalProcessors"], CultureInfo.InvariantCulture);
+                    }
                 }
             }
 
@@ -1918,6 +2087,66 @@ internal sealed class HardwareMonitorService : IDisposable
         usedGb = Math.Max(0f, totalGb - availableGb);
         usagePercent = totalGb > 0.01f ? (usedGb / totalGb) * 100f : float.NaN;
         return true;
+    }
+
+    private bool TryReadPageFileUsage(out float usedGb, out float totalGb, out float usagePercent)
+    {
+        DateTime now = DateTime.UtcNow;
+        if (now - _lastPageFileSnapshotUtc < PageFileSnapshotInterval &&
+            !float.IsNaN(_cachedPageFileUsage.TotalGb))
+        {
+            usedGb = _cachedPageFileUsage.UsedGb;
+            totalGb = _cachedPageFileUsage.TotalGb;
+            usagePercent = _cachedPageFileUsage.UsagePercent;
+            return true;
+        }
+
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(
+                "SELECT AllocatedBaseSize, CurrentUsage FROM Win32_PageFileUsage");
+            using ManagementObjectCollection results = searcher.Get();
+
+            ulong totalMb = 0;
+            ulong usedMb = 0;
+            foreach (ManagementObject pageFile in results)
+            {
+                using (pageFile)
+                {
+                    if (pageFile["AllocatedBaseSize"] is not null)
+                    {
+                        totalMb += Convert.ToUInt64(pageFile["AllocatedBaseSize"], CultureInfo.InvariantCulture);
+                    }
+
+                    if (pageFile["CurrentUsage"] is not null)
+                    {
+                        usedMb += Convert.ToUInt64(pageFile["CurrentUsage"], CultureInfo.InvariantCulture);
+                    }
+                }
+            }
+
+            if (totalMb == 0)
+            {
+                usedGb = float.NaN;
+                totalGb = float.NaN;
+                usagePercent = float.NaN;
+                return false;
+            }
+
+            usedGb = usedMb / 1024f;
+            totalGb = totalMb / 1024f;
+            usagePercent = totalGb > 0.01f ? usedGb / totalGb * 100f : float.NaN;
+            _cachedPageFileUsage = (usedGb, totalGb, usagePercent);
+            _lastPageFileSnapshotUtc = now;
+            return true;
+        }
+        catch
+        {
+            usedGb = float.NaN;
+            totalGb = float.NaN;
+            usagePercent = float.NaN;
+            return false;
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -8,7 +8,7 @@ internal static class SerialPacketFormatter
     private const int MaxThreadLoadsInPacket = 32;
     private const int MaxDisksInPacket = 8;
 
-    public static string BuildDataPacket(HardwareSample sample, bool displaySleepRequested, bool debugAlertRequested)
+    public static string BuildDataPacket(HardwareSample sample, bool displaySleepRequested, bool debugAlertRequested, bool tempAlertRequested)
     {
         var builder = new StringBuilder(780);
         builder.Append("DATA");
@@ -20,6 +20,9 @@ internal static class SerialPacketFormatter
         Append(builder, "rp", sample.RamUsagePercent);
         Append(builder, "ru", sample.RamUsedGb);
         Append(builder, "rt", sample.RamTotalGb);
+        Append(builder, "mp", sample.VirtualMemoryUsagePercent);
+        Append(builder, "mu", sample.VirtualMemoryUsedGb);
+        Append(builder, "mt", sample.VirtualMemoryTotalGb);
         Append(builder, "gu", sample.GpuUsagePercent);
         Append(builder, "gt", sample.GpuTempC);
         Append(builder, "vp", sample.GpuMemoryUsagePercent);
@@ -31,6 +34,7 @@ internal static class SerialPacketFormatter
         Append(builder, "pw", sample.TotalPowerW);
         Append(builder, "id", displaySleepRequested ? 1 : 0);
         Append(builder, "oa", debugAlertRequested ? 1 : 0);
+        Append(builder, "ta", tempAlertRequested ? 1 : 0);
         string payload = builder.ToString();
         ushort crc = Crc16Ccitt(payload);
         builder.Append(";crc=").Append(crc.ToString("X4", CultureInfo.InvariantCulture));

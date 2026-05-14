@@ -39,4 +39,7 @@ internal sealed class AppSettings
     public int LowPowerIntervalMs { get; set; } = 250;
     public GpuTempPreference GpuTempPreference { get; set; } = GpuTempPreference.Auto;
     public CpuTempPreference CpuTempPreference { get; set; } = CpuTempPreference.Auto;
+    public bool TempAlertsEnabled { get; set; } = true;
+    public int CpuTempAlertC { get; set; } = 90;
+    public int GpuTempAlertC { get; set; } = 90;
 }

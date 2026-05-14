@@ -37,7 +37,7 @@ Projekt ma 2 casti:
 
 - Windows
 - .NET 8 SDK nebo hotovy EXE build
-- pro presnejsi teploty je vhodne spoustet aplikaci jako Administrator
+- aplikace se spousti jako Administrator, aby LibreHardwareMonitor videl teplotni senzory
 
 ### Spusteni ze zdrojaku
 
@@ -71,7 +71,7 @@ Hlavni okno:
 2. Nech baud `115200`, pokud jsi ho nemenil i ve firmware.
 3. Klikni `Pripojit`.
 4. V nastaveni muzes zapnout:
-   - start s Windows
+   - start s Windows (pres naplanovanou ulohu s nejvyssimi opravnenimi)
    - vychozi COM
    - jazyk
    - sleep ESP displeje pri vypnutem monitoru
@@ -88,7 +88,8 @@ Hlavni okno:
 ### Pozadavky (Arduino IDE / arduino-cli)
 
 - board package: `ESP32 by Espressif`
-- board: `esp32:esp32:nologo_esp32c3_super_mini`
+- board: `ESP32C3 Dev Module` / `esp32:esp32:esp32c3`
+- dulezite: `USB CDC On Boot = Enabled`
 - knihovna:
   - `LovyanGFX`
 
@@ -124,15 +125,16 @@ Poznamky:
 Arduino IDE:
 
 1. Otevri `Pc monitor.ino`
-2. Vyber board `NoLogo ESP32C3 Super Mini`
-3. Vyber spravny COM port
-4. Nahraj sketch
+2. Vyber board `ESP32C3 Dev Module`
+3. Nastav `USB CDC On Boot` na `Enabled`
+4. Vyber spravny COM port
+5. Nahraj sketch
 
 arduino-cli:
 
 ```powershell
-arduino-cli compile --fqbn esp32:esp32:nologo_esp32c3_super_mini "c:\\Users\\Lukasbertone\\Documents\\Pc monitor\\Pc monitor.ino"
-arduino-cli upload --fqbn esp32:esp32:nologo_esp32c3_super_mini --port COM6 "c:\\Users\\Lukasbertone\\Documents\\Pc monitor\\Pc monitor.ino"
+arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc "c:\\Users\\Lukasbertone\\Documents\\Pc monitor\\Pc monitor.ino"
+arduino-cli upload --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc --port COM6 "c:\\Users\\Lukasbertone\\Documents\\Pc monitor\\Pc monitor.ino"
 ```
 
 ## 4) Serial packet format
@@ -140,7 +142,7 @@ arduino-cli upload --fqbn esp32:esp32:nologo_esp32c3_super_mini --port COM6 "c:\
 Host posila radky ve formatu:
 
 ```text
-DATA;cpu=24.7;ct=57.3;co=8;th=16;tl=10,7,12,9,35,42,28,19;rp=46.2;ru=7.4;rt=31.9;gu=31.8;gt=62.1;vp=18.2;vu=2.1;vt=11.0;nd=12.8;nu=2.4;ds=C:61,D:24;pw=262.3;id=0;oa=0;crc=ABCD
+DATA;cpu=24.7;ct=57.3;co=8;th=16;tl=10,7,12,9,35,42,28,19;rp=46.2;ru=7.4;rt=31.9;gu=31.8;gt=62.1;vp=18.2;vu=2.1;vt=11.0;nd=12.8;nu=2.4;ds=C:61,D:24;pw=262.3;id=0;oa=0;ta=0;crc=ABCD
 ```
 
 Klice:
@@ -164,6 +166,7 @@ Klice:
 - `pw` odhad celkove spotreby ve W
 - `id` sleep request pro displej (`1` = sleep, `0` = bezet)
 - `oa` debug overload alert trigger (`1` = jednorazove spustit alert)
+- `ta` high temperature alert trigger (`1` = jednorazove spustit alert)
 - `crc` CRC16 packetu
 
 ESP po prijeti validniho packetu odpovi:
@@ -183,7 +186,7 @@ ACK
 
 ## 6) Poznamky
 
-- pokud CPU teplota zustava `N/A`, spust host aplikaci jako Administrator
+- pokud CPU teplota zustava `N/A`, zkontroluj, ze aplikace skutecne bezi jako Administrator
 - `pw` je jen odhad z dostupnych senzoru, neni to presne mereni ze zasuvky
 - pokud se COM port odpoji, aplikace umi auto reconnect
 - aplikace se pri minimalizaci umi schovat do tray

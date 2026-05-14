@@ -74,15 +74,6 @@ internal sealed class RoundedPanel : Panel
 
         if (_showBorder)
         {
-            // Neon glow layers (outer → inner, progressively brighter)
-            using var glowPen3 = new Pen(Color.FromArgb(8, _borderColor), 5f);
-            using var glowPen2 = new Pen(Color.FromArgb(18, _borderColor), 3f);
-            using var glowPen1 = new Pen(Color.FromArgb(35, _borderColor), 2f);
-            e.Graphics.DrawPath(glowPen3, path);
-            e.Graphics.DrawPath(glowPen2, path);
-            e.Graphics.DrawPath(glowPen1, path);
-
-            // Crisp main border
             using var borderPen = new Pen(_borderColor, 1f);
             e.Graphics.DrawPath(borderPen, path);
         }
@@ -96,7 +87,9 @@ internal sealed class RoundedPanel : Panel
         }
 
         using GraphicsPath path = CreateRoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), _cornerRadius);
+        Region? oldRegion = Region;
         Region = new Region(path);
+        oldRegion?.Dispose();
     }
 
     private static GraphicsPath CreateRoundedRect(Rectangle rect, int radius)

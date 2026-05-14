@@ -69,6 +69,9 @@ internal static class AppSettingsStore
             lowPowerInterval = 5000;
         }
 
+        int cpuTempAlert = Math.Clamp(settings.CpuTempAlertC, 50, 120);
+        int gpuTempAlert = Math.Clamp(settings.GpuTempAlertC, 50, 120);
+
         return new AppSettings
         {
             Language = settings.Language,
@@ -80,7 +83,10 @@ internal static class AppSettingsStore
             IdleSeconds = idleSeconds,
             LowPowerIntervalMs = lowPowerInterval,
             GpuTempPreference = settings.GpuTempPreference,
-            CpuTempPreference = settings.CpuTempPreference
+            CpuTempPreference = settings.CpuTempPreference,
+            TempAlertsEnabled = settings.TempAlertsEnabled,
+            CpuTempAlertC = cpuTempAlert,
+            GpuTempAlertC = gpuTempAlert
         };
     }
 }

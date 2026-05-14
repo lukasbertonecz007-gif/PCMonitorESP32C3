@@ -28,7 +28,8 @@
     [ "esp:GPIO3", "lcd1:D/C", "yellow", [ "h0" ] ],
     [ "esp:GPIO6", "lcd1:MOSI", "blue", [ "h0" ] ],
     [ "esp:GPIO4", "lcd1:SCK", "green", [ "h0" ] ],
-    [ "esp:GPIO5", "lcd1:MISO", "purple", [ "h0" ] ]
+    [ "esp:GPIO5", "lcd1:MISO", "purple", [ "h0" ] ],
+    [ "esp:GPIO10", "lcd1:LED", "gray", [ "h0" ] ]
   ],
   "dependencies": {}
 }

@@ -28,6 +28,9 @@ internal sealed class TelemetrySmoother
                 RamUsagePercent = raw.RamUsagePercent,
                 RamUsedGb = raw.RamUsedGb,
                 RamTotalGb = raw.RamTotalGb,
+                VirtualMemoryUsagePercent = raw.VirtualMemoryUsagePercent,
+                VirtualMemoryUsedGb = raw.VirtualMemoryUsedGb,
+                VirtualMemoryTotalGb = raw.VirtualMemoryTotalGb,
                 GpuUsagePercent = raw.GpuUsagePercent,
                 GpuTempC = raw.GpuTempC,
                 GpuMemoryUsagePercent = raw.GpuMemoryUsagePercent,
@@ -47,6 +50,9 @@ internal sealed class TelemetrySmoother
         float ramPercent = BlendPercent(_state.RamUsagePercent, raw.RamUsagePercent, UsageAlpha);
         float ramUsed = BlendValue(_state.RamUsedGb, raw.RamUsedGb, DataAlpha);
         float ramTotal = BlendValue(_state.RamTotalGb, raw.RamTotalGb, DataAlpha);
+        float virtualMemoryPercent = BlendPercent(_state.VirtualMemoryUsagePercent, raw.VirtualMemoryUsagePercent, UsageAlpha);
+        float virtualMemoryUsed = BlendValue(_state.VirtualMemoryUsedGb, raw.VirtualMemoryUsedGb, DataAlpha);
+        float virtualMemoryTotal = BlendValue(_state.VirtualMemoryTotalGb, raw.VirtualMemoryTotalGb, DataAlpha);
         float gpu = BlendPercent(_state.GpuUsagePercent, raw.GpuUsagePercent, UsageAlpha);
         float gpuTemp = BlendValue(_state.GpuTempC, raw.GpuTempC, TempAlpha);
         float vramPercent = BlendPercent(_state.GpuMemoryUsagePercent, raw.GpuMemoryUsagePercent, UsageAlpha);
@@ -67,6 +73,9 @@ internal sealed class TelemetrySmoother
             RamUsagePercent = ramPercent,
             RamUsedGb = ramUsed,
             RamTotalGb = ramTotal,
+            VirtualMemoryUsagePercent = virtualMemoryPercent,
+            VirtualMemoryUsedGb = virtualMemoryUsed,
+            VirtualMemoryTotalGb = virtualMemoryTotal,
             GpuUsagePercent = gpu,
             GpuTempC = gpuTemp,
             GpuMemoryUsagePercent = vramPercent,

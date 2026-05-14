@@ -10,18 +10,18 @@ namespace PcMonitorHost;
 
 internal sealed class MainForm : Form
 {
-    private static readonly Color WindowBack = Color.FromArgb(3, 3, 8);
-    private static readonly Color PanelBack = Color.FromArgb(5, 5, 15);
-    private static readonly Color SectionBack = Color.FromArgb(8, 8, 20);
-    private static readonly Color CardBack = Color.FromArgb(10, 10, 25);
-    private static readonly Color InputBack = Color.FromArgb(15, 15, 38);
-    private static readonly Color InputBorder = Color.FromArgb(0, 70, 90);
-    private static readonly Color ForeText = Color.FromArgb(200, 228, 255);
-    private static readonly Color SecondaryText = Color.FromArgb(40, 100, 130);
-    private static readonly Color AccentColor = Color.FromArgb(0, 255, 255);    // #00FFFF neon cyan
-    private static readonly Color AccentGreen = Color.FromArgb(0, 255, 136);    // #00FF88 neon green
-    private static readonly Color ErrorText = Color.FromArgb(255, 60, 80);
-    private static readonly Color SuccessText = Color.FromArgb(0, 255, 136);
+    private static readonly Color WindowBack = Color.FromArgb(16, 18, 22);
+    private static readonly Color PanelBack = Color.FromArgb(21, 24, 29);
+    private static readonly Color SectionBack = Color.FromArgb(24, 27, 33);
+    private static readonly Color CardBack = Color.FromArgb(18, 21, 27);
+    private static readonly Color InputBack = Color.FromArgb(13, 15, 20);
+    private static readonly Color InputBorder = Color.FromArgb(53, 60, 71);
+    private static readonly Color ForeText = Color.FromArgb(231, 235, 240);
+    private static readonly Color SecondaryText = Color.FromArgb(134, 145, 160);
+    private static readonly Color AccentColor = Color.FromArgb(96, 165, 250);
+    private static readonly Color AccentGreen = Color.FromArgb(52, 211, 153);
+    private static readonly Color ErrorText = Color.FromArgb(248, 113, 113);
+    private static readonly Color SuccessText = Color.FromArgb(52, 211, 153);
 
     private readonly Label _portLabel = new() { AutoSize = true };
     private readonly Label _baudLabel = new() { AutoSize = true };
@@ -73,6 +73,7 @@ internal sealed class MainForm : Form
     private readonly CheckBox _monitorSleepCheck = new() { AutoSize = true };
     private readonly CheckBox _autoReconnectCheck = new() { AutoSize = true };
     private readonly CheckBox _lowPowerCheck = new() { AutoSize = true };
+    private readonly CheckBox _tempAlertCheck = new() { AutoSize = true };
     private readonly Label _idleSecondsLabel = new() { AutoSize = true };
     private readonly NumericUpDown _idleSecondsInput = new()
     {
@@ -92,6 +93,25 @@ internal sealed class MainForm : Form
         Width = 90
     };
 
+    private readonly Label _cpuAlertLabel = new() { AutoSize = true };
+    private readonly NumericUpDown _cpuAlertInput = new()
+    {
+        Minimum = 50,
+        Maximum = 120,
+        Increment = 5,
+        Value = 90,
+        Width = 72
+    };
+    private readonly Label _gpuAlertLabel = new() { AutoSize = true };
+    private readonly NumericUpDown _gpuAlertInput = new()
+    {
+        Minimum = 50,
+        Maximum = 120,
+        Increment = 5,
+        Value = 90,
+        Width = 72
+    };
+
     private readonly Label _gpuTempPrefLabel = new() { AutoSize = true };
     private readonly ComboBox _gpuTempPrefCombo = new()
     {
@@ -107,6 +127,11 @@ internal sealed class MainForm : Form
     };
     private readonly Button _saveSettingsButton = new() { AutoSize = true };
 
+    // Debug test buttons
+    private readonly Button _testWakeButton = new() { AutoSize = true };
+    private readonly Button _testOverloadButton = new() { AutoSize = true };
+    private readonly Button _testTempAlertButton = new() { AutoSize = true };
+
     private readonly Label _connectionLabel = new() { AutoSize = true };
     private readonly Label _lastSendLabel = new() { AutoSize = true };
     private readonly StatusIndicator _statusIndicator = new() { Width = 130, Height = 24 };
@@ -116,22 +141,6 @@ internal sealed class MainForm : Form
     private readonly Label _lastAckLabel = new() { AutoSize = true };
     private readonly Label _sampleMsTitleLabel = new() { AutoSize = true };
     private readonly Label _sampleMsLabel = new() { AutoSize = true };
-
-    private readonly TelemetryCard _cpuCard = new() { Title = "CPU LOAD", Unit = "%", AccentColor = AccentGreen, Maximum = 100f, ShowSparkline = true };
-    private readonly TelemetryCard _gpuCard = new() { Title = "GPU LOAD", Unit = "%", AccentColor = Color.FromArgb(0, 180, 255), Maximum = 100f, ShowSparkline = true };
-    private readonly TelemetryCard _vramCard = new() { Title = "VRAM", Unit = "%", AccentColor = Color.FromArgb(176, 0, 255), Maximum = 100f, ShowSparkline = true };
-    private readonly TelemetryCard _ramCard = new() { Title = "SYSTEM RAM", Unit = "%", AccentColor = Color.FromArgb(220, 0, 255), Maximum = 100f, ShowSparkline = true };
-    private readonly TelemetryCard _cpuTempCard = new() { Title = "CPU TEMP", Unit = "°C", AccentColor = Color.FromArgb(255, 200, 0), Maximum = 110f, ShowSparkline = true };
-    private readonly TelemetryCard _gpuTempCard = new() { Title = "GPU TEMP", Unit = "°C", AccentColor = Color.FromArgb(255, 100, 0), Maximum = 110f, ShowSparkline = true };
-    private readonly TelemetryCard _powerCard = new() { Title = "TOTAL POWER", Unit = "W", AccentColor = Color.FromArgb(255, 220, 0), Maximum = 600f, ShowSparkline = true };
-
-    private readonly SparklineGraph _netSparkline = new() { LineColor = AccentGreen, FillColor = Color.FromArgb(34, AccentGreen), Height = 52, Maximum = 100f, ShowGrid = false };
-    private readonly SparklineGraph _diskSparkline = new() { LineColor = Color.FromArgb(176, 0, 255), FillColor = Color.FromArgb(34, 176, 0, 255), Height = 52, Maximum = 100f, ShowGrid = false };
-
-    private readonly Label _netLabel = new() { Text = "NETWORK", Font = new Font("Consolas", 8.5F, FontStyle.Bold), ForeColor = SecondaryText, AutoSize = true };
-    private readonly Label _diskLabel = new() { Text = "DISKS", Font = new Font("Consolas", 8.5F, FontStyle.Bold), ForeColor = SecondaryText, AutoSize = true };
-    private readonly Label _netValueLabel = new() { Text = "↓ 0.0  ↑ 0.0 MB/s", Font = new Font("Consolas", 8.5F, FontStyle.Regular), ForeColor = ForeText, AutoSize = true };
-    private readonly Label _diskValueLabel = new() { Text = "N/A", Font = new Font("Consolas", 8.5F, FontStyle.Regular), ForeColor = ForeText, AutoSize = true };
 
     private readonly TextBox _debugSensorsBox = new()
     {
@@ -184,12 +193,28 @@ internal sealed class MainForm : Form
     private bool _isExiting;
     private bool _trayHintShown;
     private bool _sendInProgress;
+    private DateTime _sendStartedUtc = DateTime.MinValue;
+    private DateTime _lastSendUtc = DateTime.MinValue;
+    private DateTime _connectedUtc = DateTime.MinValue;
+    private bool _sendHangLogged;
+    private static readonly TimeSpan SendHangTimeout = TimeSpan.FromSeconds(8);
     private DisplayState _displayState = DisplayState.Unknown;
     private nint _powerSettingNotificationHandle = nint.Zero;
     private DateTime _lastAckUtc = DateTime.MinValue;
     private bool _ackSeen;
     private bool _manualDisconnect;
     private DateTime _lastAutoReconnectLogUtc = DateTime.MinValue;
+    private DateTime _lastDebugUiUpdateUtc = DateTime.MinValue;
+
+    private readonly ToastNotification _toast = new();
+    private DateTime _lastCpuAlertUtc = DateTime.MinValue;
+    private DateTime _lastGpuAlertUtc = DateTime.MinValue;
+    private static readonly TimeSpan TempAlertCooldown = TimeSpan.FromMinutes(2);
+
+    private bool _sendOverloadAlert;
+    private bool _sendTempAlert;
+    private bool _pendingForceSleep;
+    private bool _pendingForceWake;
 
     private const int WM_POWERBROADCAST = 0x0218;
     private const int PBT_POWERSETTINGCHANGE = 0x8013;
@@ -197,6 +222,8 @@ internal sealed class MainForm : Form
     private static readonly Guid GuidSessionDisplayStatus = new("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5");
     private static readonly TimeSpan AckTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan AutoReconnectLogInterval = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan DebugUiUpdateInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan SerialWarmupDelay = TimeSpan.FromSeconds(2);
 
     public MainForm()
     {
@@ -206,8 +233,8 @@ internal sealed class MainForm : Form
 
         Text = "PC Monitor Host (ESP32)";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1080, 760);
-        Size = new Size(1180, 820);
+        MinimumSize = new Size(1060, 700);
+        Size = new Size(1180, 760);
         Icon = _appIcon;
 
         BuildUi();
@@ -327,6 +354,10 @@ internal sealed class MainForm : Form
         _languageCombo.SelectedIndexChanged += (_, _) => OnLanguageSelectionChanged();
         _saveSettingsButton.Click += (_, _) => SaveSettings();
 
+        _testWakeButton.Click += (_, _) => OnTestWakeClick();
+        _testOverloadButton.Click += (_, _) => { _sendOverloadAlert = true; };
+        _testTempAlertButton.Click += (_, _) => { _sendTempAlert = true; };
+
         Resize += OnFormResize;
     }
 
@@ -351,9 +382,12 @@ internal sealed class MainForm : Form
         _monitorSleepCheck.Checked = _settings.SleepWhenMonitorsOff;
         _autoReconnectCheck.Checked = _settings.AutoReconnect;
         _lowPowerCheck.Checked = _settings.LowPowerWhenIdle;
+        _tempAlertCheck.Checked = _settings.TempAlertsEnabled;
 
         _idleSecondsInput.Value = Math.Clamp(_settings.IdleSeconds, (int)_idleSecondsInput.Minimum, (int)_idleSecondsInput.Maximum);
         _lowPowerIntervalInput.Value = Math.Clamp(_settings.LowPowerIntervalMs, (int)_lowPowerIntervalInput.Minimum, (int)_lowPowerIntervalInput.Maximum);
+        _cpuAlertInput.Value = Math.Clamp(_settings.CpuTempAlertC, (int)_cpuAlertInput.Minimum, (int)_cpuAlertInput.Maximum);
+        _gpuAlertInput.Value = Math.Clamp(_settings.GpuTempAlertC, (int)_gpuAlertInput.Minimum, (int)_gpuAlertInput.Maximum);
 
         try
         {
@@ -376,22 +410,45 @@ internal sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 4,
-            Padding = new Padding(18),
+            RowCount = 3,
+            Padding = new Padding(16),
             BackColor = WindowBack
         };
 
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 188));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 250));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
 
-        root.Controls.Add(BuildConnectionSection(), 0, 0);
-        root.Controls.Add(BuildSettingsSection(), 0, 1);
-        root.Controls.Add(BuildContentArea(), 0, 2);
-        root.Controls.Add(BuildStatusBar(), 0, 3);
+        root.Controls.Add(BuildTopPanel(), 0, 0);
+        root.Controls.Add(BuildContentArea(), 0, 1);
+        root.Controls.Add(BuildStatusBar(), 0, 2);
 
+        // Toast notification overlay (positioned by itself relative to parent)
+        _toast.Parent = root;
         Controls.Add(root);
+    }
+
+    private Control BuildTopPanel()
+    {
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 12)
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
+
+        Control connection = BuildConnectionSection();
+        Control settings = BuildSettingsSection();
+        connection.Margin = new Padding(0, 0, 10, 0);
+        settings.Margin = new Padding(0);
+
+        layout.Controls.Add(connection, 0, 0);
+        layout.Controls.Add(settings, 1, 0);
+        return layout;
     }
 
     private Control BuildConnectionSection()
@@ -411,8 +468,8 @@ internal sealed class MainForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        var title = CreateSectionTitle("LINK");
-        var subtitle = CreateSectionSubtitle("Serial transport and live streaming");
+        var title = CreateSectionTitle(T("group.link"));
+        var subtitle = CreateSectionSubtitle(T("group.link.sub"));
 
         var titleStack = new FlowLayoutPanel
         {
@@ -470,17 +527,18 @@ internal sealed class MainForm : Form
 
     private Control BuildSettingsSection()
     {
-        var container = CreateSectionPanel(new Padding(18, 16, 18, 16));
+        var container = CreateSectionPanel(new Padding(18, 14, 18, 14));
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 3,
+            RowCount = 4,
             BackColor = Color.Transparent
         };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var titleStack = new FlowLayoutPanel
@@ -492,16 +550,16 @@ internal sealed class MainForm : Form
             BackColor = Color.Transparent,
             Margin = new Padding(0)
         };
-        titleStack.Controls.Add(CreateSectionTitle("SETTINGS"));
-        titleStack.Controls.Add(CreateSectionSubtitle("Behavior, startup, sensor preference and idle profile"));
+        titleStack.Controls.Add(CreateSectionTitle(T("group.settings")));
+        titleStack.Controls.Add(CreateSectionSubtitle(T("group.settings.sub")));
 
         var comboGrid = new TableLayoutPanel
         {
-            Dock = DockStyle.Top,
+            Dock = DockStyle.Fill,
             ColumnCount = 4,
             RowCount = 1,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 14, 0, 0)
+            Margin = new Padding(0, 10, 0, 0)
         };
         comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
         comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
@@ -513,71 +571,71 @@ internal sealed class MainForm : Form
         comboGrid.Controls.Add(CreateSettingsField(_cpuTempPrefLabel, _cpuTempPrefCombo), 2, 0);
         comboGrid.Controls.Add(CreateSettingsField(_gpuTempPrefLabel, _gpuTempPrefCombo), 3, 0);
 
-        var lowerGrid = new TableLayoutPanel
+        var checksGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 1,
+            RowCount = 2,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 14, 0, 0)
-        };
-        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56f));
-        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
-        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16f));
-
-        var checksFlow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
-            BackColor = Color.Transparent,
-            Margin = new Padding(0),
+            Margin = new Padding(0, 4, 0, 0),
             Padding = new Padding(0)
         };
+        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26f));
+        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
+        checksGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        checksGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
         StyleCheckBox(_startupCheck);
         StyleCheckBox(_monitorSleepCheck);
         StyleCheckBox(_autoReconnectCheck);
         StyleCheckBox(_lowPowerCheck);
+        StyleCheckBox(_tempAlertCheck);
 
-        checksFlow.Controls.Add(_startupCheck);
-        checksFlow.Controls.Add(_monitorSleepCheck);
-        checksFlow.Controls.Add(_autoReconnectCheck);
-        checksFlow.Controls.Add(_lowPowerCheck);
+        checksGrid.Controls.Add(_startupCheck, 0, 0);
+        checksGrid.Controls.Add(_monitorSleepCheck, 1, 0);
+        checksGrid.Controls.Add(_autoReconnectCheck, 2, 0);
+        checksGrid.Controls.Add(_lowPowerCheck, 0, 1);
+        checksGrid.Controls.Add(_tempAlertCheck, 1, 1);
 
-        var idleFlow = new FlowLayoutPanel
+        var bottomGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
+            ColumnCount = 5,
+            RowCount = 1,
             BackColor = Color.Transparent,
-            Margin = new Padding(0),
+            Margin = new Padding(0, 2, 0, 0),
             Padding = new Padding(0)
         };
-        idleFlow.Controls.Add(CreateCompactInputBlock(_idleSecondsLabel, _idleSecondsInput, 84));
-        idleFlow.Controls.Add(CreateCompactInputBlock(_lowPowerIntervalLabel, _lowPowerIntervalInput, 94));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22f));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 21f));
 
         var savePanel = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = Color.Transparent
         };
-        StyleButton(_saveSettingsButton, true, 150, 38);
-        _saveSettingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _saveSettingsButton.Location = new Point(Math.Max(0, savePanel.Width - _saveSettingsButton.Width), 0);
+        StyleButton(_saveSettingsButton, true, 132, 34);
         savePanel.Controls.Add(_saveSettingsButton);
         savePanel.Resize += (_, _) =>
         {
-            _saveSettingsButton.Location = new Point(Math.Max(0, savePanel.ClientSize.Width - _saveSettingsButton.Width), 0);
+            _saveSettingsButton.Location = new Point(Math.Max(0, savePanel.ClientSize.Width - _saveSettingsButton.Width), 6);
         };
+        _saveSettingsButton.Location = new Point(0, 6);
 
-        lowerGrid.Controls.Add(checksFlow, 0, 0);
-        lowerGrid.Controls.Add(idleFlow, 1, 0);
-        lowerGrid.Controls.Add(savePanel, 2, 0);
+        bottomGrid.Controls.Add(CreateCompactInputBlock(_idleSecondsLabel, _idleSecondsInput, 90), 0, 0);
+        bottomGrid.Controls.Add(CreateCompactInputBlock(_lowPowerIntervalLabel, _lowPowerIntervalInput, 112), 1, 0);
+        bottomGrid.Controls.Add(CreateCompactInputBlock(_cpuAlertLabel, _cpuAlertInput, 90), 2, 0);
+        bottomGrid.Controls.Add(CreateCompactInputBlock(_gpuAlertLabel, _gpuAlertInput, 90), 3, 0);
+        bottomGrid.Controls.Add(savePanel, 4, 0);
 
         root.Controls.Add(titleStack, 0, 0);
         root.Controls.Add(comboGrid, 0, 1);
-        root.Controls.Add(lowerGrid, 0, 2);
+        root.Controls.Add(checksGrid, 0, 2);
+        root.Controls.Add(bottomGrid, 0, 3);
 
         container.Controls.Add(root);
         return container;
@@ -619,6 +677,7 @@ internal sealed class MainForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
+        // Title + subtitle
         var titleStack = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -628,8 +687,41 @@ internal sealed class MainForm : Form
             BackColor = Color.Transparent,
             Margin = new Padding(0)
         };
-        titleStack.Controls.Add(CreateSectionTitle("DEBUG"));
-        titleStack.Controls.Add(CreateSectionSubtitle("Live sensor values and last serial packet payload"));
+        titleStack.Controls.Add(CreateSectionTitle(T("group.debug")));
+        titleStack.Controls.Add(CreateSectionSubtitle(T("group.debug.sub")));
+
+        // Buttons row — below title, left-aligned
+        StyleButton(_testWakeButton, false, 160, 30);
+        StyleButton(_testOverloadButton, false, 140, 30);
+        StyleButton(_testTempAlertButton, false, 140, 30);
+        _testWakeButton.Margin = new Padding(0, 8, 10, 0);
+        _testOverloadButton.Margin = new Padding(0, 8, 10, 0);
+        _testTempAlertButton.Margin = new Padding(0, 8, 0, 0);
+
+        var debugBtnFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        debugBtnFlow.Controls.Add(_testWakeButton);
+        debugBtnFlow.Controls.Add(_testOverloadButton);
+        debugBtnFlow.Controls.Add(_testTempAlertButton);
+
+        var header = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        header.Controls.Add(titleStack);
+        header.Controls.Add(debugBtnFlow);
 
         // Two-column split: sensors left, last packet right
         var cols = new TableLayoutPanel
@@ -646,14 +738,14 @@ internal sealed class MainForm : Form
         var sensorsHost = new RoundedPanel
         {
             Dock = DockStyle.Fill,
-            CornerRadius = 12,
-            BorderColor = Color.FromArgb(0, 100, 130),
-            BackColor = Color.FromArgb(8, 8, 22),
-            Padding = new Padding(14, 10, 14, 10),
+            CornerRadius = 8,
+            BorderColor = InputBorder,
+            BackColor = CardBack,
+            Padding = new Padding(12, 10, 12, 10),
             Margin = new Padding(0, 0, 8, 0)
         };
-        _debugSensorsBox.BackColor = Color.FromArgb(8, 8, 22);
-        _debugSensorsBox.ForeColor = Color.FromArgb(0, 220, 220);
+        _debugSensorsBox.BackColor = CardBack;
+        _debugSensorsBox.ForeColor = Color.FromArgb(218, 224, 232);
         _debugSensorsBox.Font = new Font("Consolas", 9F);
         _debugSensorsBox.Text = "-- waiting for data --";
         sensorsHost.Controls.Add(_debugSensorsBox);
@@ -661,22 +753,22 @@ internal sealed class MainForm : Form
         var packetHost = new RoundedPanel
         {
             Dock = DockStyle.Fill,
-            CornerRadius = 12,
-            BorderColor = Color.FromArgb(0, 70, 90),
-            BackColor = Color.FromArgb(5, 5, 15),
-            Padding = new Padding(14, 10, 14, 10),
+            CornerRadius = 8,
+            BorderColor = InputBorder,
+            BackColor = CardBack,
+            Padding = new Padding(12, 10, 12, 10),
             Margin = new Padding(0)
         };
-        _debugPacketBox.BackColor = Color.FromArgb(5, 5, 15);
-        _debugPacketBox.ForeColor = Color.FromArgb(120, 200, 255);
-        _debugPacketBox.Font = new Font("Consolas", 8F);
+        _debugPacketBox.BackColor = CardBack;
+        _debugPacketBox.ForeColor = Color.FromArgb(180, 204, 235);
+        _debugPacketBox.Font = new Font("Consolas", 9F);
         _debugPacketBox.Text = "-- no packet sent yet --";
         packetHost.Controls.Add(_debugPacketBox);
 
         cols.Controls.Add(sensorsHost, 0, 0);
         cols.Controls.Add(packetHost, 1, 0);
 
-        root.Controls.Add(titleStack, 0, 0);
+        root.Controls.Add(header, 0, 0);
         root.Controls.Add(cols, 0, 1);
 
         container.Controls.Add(root);
@@ -739,13 +831,13 @@ internal sealed class MainForm : Form
         var logHost = new RoundedPanel
         {
             Dock = DockStyle.Fill,
-            CornerRadius = 14,
+            CornerRadius = 8,
             BorderColor = InputBorder,
-            BackColor = Color.FromArgb(18, 20, 24),
+            BackColor = CardBack,
             Padding = new Padding(12)
         };
 
-        _logBox.BackColor = Color.FromArgb(18, 20, 24);
+        _logBox.BackColor = CardBack;
         _logBox.ForeColor = Color.FromArgb(205, 212, 223);
         _logBox.Font = new Font("Consolas", 9F);
         logHost.Controls.Add(_logBox);
@@ -778,8 +870,8 @@ internal sealed class MainForm : Form
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
 
-        var labelFont = new Font("Consolas", 8F, FontStyle.Regular);
-        var valueFont = new Font("Consolas", 8.5F, FontStyle.Bold);
+        var labelFont = new Font("Segoe UI", 8F, FontStyle.Regular);
+        var valueFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
 
         _statusIndicator.DotColor = ErrorText;
         _statusIndicator.Text = T("status.disconnected");
@@ -924,13 +1016,15 @@ internal sealed class MainForm : Form
             _manualDisconnect = false;
             _ackSeen = false;
             _lastAckUtc = DateTime.MinValue;
+            _lastSendUtc = DateTime.MinValue;
+            _connectedUtc = DateTime.UtcNow;
+            _sendHangLogged = false;
             UpdateAckLabel();
             _sendTimer.Start();
             _reconnectTimer.Stop();
 
             SetConnectedStatus(selectedPort, baud);
             Log(F("log.connected", selectedPort, baud));
-            SendSample();
         }
         catch (Exception ex)
         {
@@ -951,8 +1045,9 @@ internal sealed class MainForm : Form
 
         _contentSplit.Panel2Collapsed = !_logPanelVisible;
         _contentSplit.SplitterDistance = Math.Max(320, _contentSplit.Height - 228);
-        _toggleLogButton.BackColor = _logPanelVisible ? AccentColor : Color.FromArgb(5, 5, 15);
-        _toggleLogButton.ForeColor = _logPanelVisible ? Color.FromArgb(3, 3, 8) : AccentColor;
+        _toggleLogButton.BackColor = _logPanelVisible ? AccentColor : PanelBack;
+        _toggleLogButton.ForeColor = _logPanelVisible ? Color.FromArgb(8, 12, 18) : ForeText;
+        _toggleLogButton.FlatAppearance.BorderColor = _logPanelVisible ? AccentColor : InputBorder;
     }
 
     private async void SendSample()
@@ -962,7 +1057,14 @@ internal sealed class MainForm : Form
             return;
         }
 
+        if (_connectedUtc != DateTime.MinValue &&
+            DateTime.UtcNow - _connectedUtc < SerialWarmupDelay)
+        {
+            return;
+        }
+
         _sendInProgress = true;
+        _sendStartedUtc = DateTime.UtcNow;
         try
         {
             var sw = Stopwatch.StartNew();
@@ -975,13 +1077,24 @@ internal sealed class MainForm : Form
 
             HardwareSample sample = _smoother.Apply(rawSample);
             bool displaySleepRequested = _settings.SleepWhenMonitorsOff && _displayState == DisplayState.Off;
-            string packet = SerialPacketFormatter.BuildDataPacket(sample, displaySleepRequested, false);
+            if (_pendingForceSleep) { displaySleepRequested = true; _pendingForceSleep = false; }
+            else if (_pendingForceWake) { displaySleepRequested = false; _pendingForceWake = false; }
+
+            bool overloadAlert = _sendOverloadAlert;
+            _sendOverloadAlert = false;
+            bool tempAlert = _sendTempAlert;
+            _sendTempAlert = false;
+
+            string packet = SerialPacketFormatter.BuildDataPacket(sample, displaySleepRequested, overloadAlert, tempAlert);
             _lastPacketSent = packet;
 
             _serialService.SendLine(packet);
+            _lastSendUtc = DateTime.UtcNow;
+            _sendHangLogged = false;
             _lastSendLabel.Text = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             _sampleMsLabel.Text = $"{sw.ElapsedMilliseconds} ms";
             UpdateDashboard(sample);
+            CheckTempAlerts(sample);
         }
         catch (Exception ex)
         {
@@ -1000,37 +1113,48 @@ internal sealed class MainForm : Form
 
     private void UpdateDashboard(HardwareSample sample)
     {
+        DateTime now = DateTime.UtcNow;
+        if (now - _lastDebugUiUpdateUtc < DebugUiUpdateInterval)
+        {
+            return;
+        }
+
+        _lastDebugUiUpdateUtc = now;
+
         // Build sensor summary for left pane
         var sb = new StringBuilder();
-        sb.AppendLine($"── CPU ─────────────────────────");
-        sb.AppendLine($"  Load       {FormatPercent(sample.CpuUsagePercent),8}");
-        sb.AppendLine($"  Temp       {(sample.CpuTempC < 0 ? "N/A" : FormatTemp(sample.CpuTempC)),8}");
-        sb.AppendLine($"  Cores      {sample.CpuPhysicalCores,8}  ({sample.CpuLogicalThreads} threads)");
+        sb.AppendLine($"── {T("dbg.cpu")} ─────────────────────────");
+        sb.AppendLine($"  {T("dbg.load"),-10} {FormatPercent(sample.CpuUsagePercent),8}");
+        sb.AppendLine($"  {T("dbg.temp"),-10} {(sample.CpuTempC < 0 ? T("status.na") : FormatTemp(sample.CpuTempC)),8}");
+        sb.AppendLine($"  {T("dbg.cores"),-10} {sample.CpuPhysicalCores,8}  ({sample.CpuLogicalThreads} {T("dbg.threads")})");
         sb.AppendLine();
-        sb.AppendLine($"── GPU ─────────────────────────");
-        sb.AppendLine($"  Load       {FormatPercent(sample.GpuUsagePercent),8}");
-        sb.AppendLine($"  Temp       {(sample.GpuTempC < 0 ? "N/A" : FormatTemp(sample.GpuTempC)),8}");
-        sb.AppendLine($"  VRAM used  {(sample.GpuMemoryUsedGb < 0 ? "N/A" : FormatGb(sample.GpuMemoryUsedGb)),8}  / {(sample.GpuMemoryTotalGb < 0 ? "?" : FormatGb(sample.GpuMemoryTotalGb))}");
-        sb.AppendLine($"  VRAM %     {FormatPercent(sample.GpuMemoryUsagePercent),8}");
+        sb.AppendLine($"── {T("dbg.gpu")} ─────────────────────────");
+        sb.AppendLine($"  {T("dbg.load"),-10} {FormatPercent(sample.GpuUsagePercent),8}");
+        sb.AppendLine($"  {T("dbg.temp"),-10} {(sample.GpuTempC < 0 ? T("status.na") : FormatTemp(sample.GpuTempC)),8}");
+        sb.AppendLine($"  {T("dbg.vramUsed"),-10} {(sample.GpuMemoryUsedGb < 0 ? T("status.na") : FormatGb(sample.GpuMemoryUsedGb)),8}  / {(sample.GpuMemoryTotalGb < 0 ? "?" : FormatGb(sample.GpuMemoryTotalGb))}");
+        sb.AppendLine($"  {T("dbg.vramPct"),-10} {FormatPercent(sample.GpuMemoryUsagePercent),8}");
         sb.AppendLine();
-        sb.AppendLine($"── GPU RAW SENSORS ─────────────");
+        sb.AppendLine($"── {T("dbg.gpuRaw")} ─────────────");
         sb.Append(_monitorService.GetGpuSensorDump());
+        sb.AppendLine(_monitorService.GetGpu3dPdhDebugLine());
         sb.AppendLine();
-        sb.AppendLine($"── MEMORY ──────────────────────");
-        sb.AppendLine($"  RAM used   {FormatGb(sample.RamUsedGb),8}  / {FormatGb(sample.RamTotalGb)}");
-        sb.AppendLine($"  RAM %      {FormatPercent(sample.RamUsagePercent),8}");
+        sb.AppendLine($"── {T("dbg.memory")} ──────────────────────");
+        sb.AppendLine($"  {T("dbg.ramUsed"),-10} {FormatGb(sample.RamUsedGb),8}  / {FormatGb(sample.RamTotalGb)}");
+        sb.AppendLine($"  {T("dbg.ramPct"),-10} {FormatPercent(sample.RamUsagePercent),8}");
+        sb.AppendLine($"  {T("dbg.virtual"),-10} {FormatGb(sample.VirtualMemoryUsedGb),8}  / {FormatGb(sample.VirtualMemoryTotalGb)}");
+        sb.AppendLine($"  {T("dbg.virtualPct"),-10} {FormatPercent(sample.VirtualMemoryUsagePercent),8}");
         sb.AppendLine();
-        sb.AppendLine($"── POWER ───────────────────────");
-        sb.AppendLine($"  Total      {(sample.TotalPowerW < 0 ? "N/A" : FormatW(sample.TotalPowerW)),8}");
+        sb.AppendLine($"── {T("dbg.power")} ───────────────────────");
+        sb.AppendLine($"  {T("dbg.total"),-10} {(sample.TotalPowerW < 0 ? T("status.na") : FormatW(sample.TotalPowerW)),8}");
         sb.AppendLine();
-        sb.AppendLine($"── NETWORK ─────────────────────");
-        sb.AppendLine($"  Down       {sample.NetDownloadMBps,7:0.00} MB/s");
-        sb.AppendLine($"  Up         {sample.NetUploadMBps,7:0.00} MB/s");
+        sb.AppendLine($"── {T("dbg.network")} ─────────────────────");
+        sb.AppendLine($"  {T("dbg.down"),-10} {sample.NetDownloadMBps,7:0.00} MB/s");
+        sb.AppendLine($"  {T("dbg.up"),-10} {sample.NetUploadMBps,7:0.00} MB/s");
         sb.AppendLine();
-        sb.AppendLine($"── DISKS ───────────────────────");
+        sb.AppendLine($"── {T("dbg.disks")} ───────────────────────");
         if (sample.DiskUsages.Count == 0)
         {
-            sb.AppendLine("  (no disk data)");
+            sb.AppendLine($"  ({T("dbg.noDisks")})");
         }
         else
         {
@@ -1059,8 +1183,60 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void CheckTempAlerts(HardwareSample sample)
+    {
+        if (!_settings.TempAlertsEnabled)
+            return;
+
+        DateTime now = DateTime.UtcNow;
+
+        if (sample.CpuTempC >= _settings.CpuTempAlertC &&
+            now - _lastCpuAlertUtc >= TempAlertCooldown)
+        {
+            _lastCpuAlertUtc = now;
+            _sendTempAlert = true;
+            _toast.BackColor = Color.FromArgb(80, 20, 20);
+            _toast.Show(F("alert.cpuTemp", sample.CpuTempC, _settings.CpuTempAlertC), durationMs: 5000);
+        }
+        else if (sample.GpuTempC >= _settings.GpuTempAlertC &&
+                 now - _lastGpuAlertUtc >= TempAlertCooldown)
+        {
+            _lastGpuAlertUtc = now;
+            _sendTempAlert = true;
+            _toast.BackColor = Color.FromArgb(80, 30, 0);
+            _toast.Show(F("alert.gpuTemp", sample.GpuTempC, _settings.GpuTempAlertC), durationMs: 5000);
+        }
+    }
+
+    private async void OnTestWakeClick()
+    {
+        if (!_serialService.IsConnected)
+        {
+            return;
+        }
+
+        _pendingForceSleep = true;
+        await Task.Delay(1800);
+        if (_serialService.IsConnected)
+        {
+            _pendingForceWake = true;
+        }
+    }
+
     private void OnSendTimerTick()
     {
+        // Watchdog: if a previous send has been in-flight too long, disconnect but
+        // keep the in-progress guard intact until the original task exits.
+        if (_sendInProgress && DateTime.UtcNow - _sendStartedUtc > SendHangTimeout)
+        {
+            if (!_sendHangLogged)
+            {
+                _sendHangLogged = true;
+                Disconnect("[watchdog] ReadSample took too long, reconnecting.", allowAutoReconnect: _settings.AutoReconnect);
+            }
+            return;
+        }
+
         UpdateSendIntervalForIdle(force: false);
         CheckAckTimeout();
         SendSample();
@@ -1115,12 +1291,24 @@ internal sealed class MainForm : Form
 
     private void CheckAckTimeout()
     {
-        if (!_serialService.IsConnected || !_ackSeen)
+        if (!_serialService.IsConnected)
         {
             return;
         }
 
-        if (DateTime.UtcNow - _lastAckUtc > AckTimeout)
+        if (_connectedUtc != DateTime.MinValue &&
+            DateTime.UtcNow - _connectedUtc < SerialWarmupDelay + AckTimeout)
+        {
+            return;
+        }
+
+        DateTime referenceUtc = _ackSeen ? _lastAckUtc : _lastSendUtc;
+        if (referenceUtc == DateTime.MinValue)
+        {
+            return;
+        }
+
+        if (DateTime.UtcNow - referenceUtc > AckTimeout)
         {
             Disconnect(T("log.ackTimeout"), allowAutoReconnect: _settings.AutoReconnect);
         }
@@ -1151,6 +1339,9 @@ internal sealed class MainForm : Form
             _smoother.Reset();
             _ackSeen = false;
             _lastAckUtc = DateTime.MinValue;
+            _lastSendUtc = DateTime.MinValue;
+            _connectedUtc = DateTime.UtcNow;
+            _sendHangLogged = false;
             UpdateAckLabel();
             _sendTimer.Start();
             SetConnectedStatus(port, baud);
@@ -1176,6 +1367,9 @@ internal sealed class MainForm : Form
         _settings.LowPowerWhenIdle = _lowPowerCheck.Checked;
         _settings.IdleSeconds = (int)_idleSecondsInput.Value;
         _settings.LowPowerIntervalMs = (int)_lowPowerIntervalInput.Value;
+        _settings.TempAlertsEnabled = _tempAlertCheck.Checked;
+        _settings.CpuTempAlertC = (int)_cpuAlertInput.Value;
+        _settings.GpuTempAlertC = (int)_gpuAlertInput.Value;
         _settings.CpuTempPreference = GetSelectedCpuTempPreference();
         _settings.GpuTempPreference = GetSelectedGpuTempPreference();
         _settings.DefaultComPort = (_defaultPortCombo.SelectedItem as string ?? string.Empty).Trim();
@@ -1242,8 +1436,11 @@ internal sealed class MainForm : Form
         _monitorSleepCheck.Text = T("settings.sleepWhenMonitorsOff");
         _autoReconnectCheck.Text = T("settings.autoReconnect");
         _lowPowerCheck.Text = T("settings.lowPowerWhenIdle");
+        _tempAlertCheck.Text = T("settings.tempAlerts");
         _idleSecondsLabel.Text = T("settings.idleSeconds");
         _lowPowerIntervalLabel.Text = T("settings.lowPowerInterval");
+        _cpuAlertLabel.Text = T("settings.cpuTempAlert");
+        _gpuAlertLabel.Text = T("settings.gpuTempAlert");
         _cpuTempPrefLabel.Text = T("settings.cpuTempPref");
         _gpuTempPrefLabel.Text = T("settings.gpuTempPref");
         _saveSettingsButton.Text = T("settings.save");
@@ -1255,6 +1452,10 @@ internal sealed class MainForm : Form
         _trayOpenItem.Text = T("tray.open");
         _trayExitItem.Text = T("tray.exit");
         _trayIcon.Text = T("tray.title");
+
+        _testWakeButton.Text = T("dbg.testWake");
+        _testOverloadButton.Text = T("dbg.testOverload");
+        _testTempAlertButton.Text = T("dbg.testTempAlert");
 
         if (!_serialService.IsConnected)
         {
@@ -1456,6 +1657,9 @@ internal sealed class MainForm : Form
         _smoother.Reset();
         _ackSeen = false;
         _lastAckUtc = DateTime.MinValue;
+        _lastSendUtc = DateTime.MinValue;
+        _connectedUtc = DateTime.MinValue;
+        _sendHangLogged = false;
 
         SetDisconnectedStatus();
         Log(reason);
@@ -1483,6 +1687,8 @@ internal sealed class MainForm : Form
         _isExiting = true;
         _sendTimer.Stop();
         _reconnectTimer.Stop();
+        _sendTimer.Dispose();
+        _reconnectTimer.Dispose();
         UnregisterDisplayPowerNotification();
         _serialService.Dispose();
         _monitorService.Dispose();
@@ -1501,7 +1707,7 @@ internal sealed class MainForm : Form
     {
         BackColor = WindowBack;
         ForeColor = ForeText;
-        Font = new Font("Consolas", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+        Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
         _logBox.Font = new Font("Consolas", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
         ApplyThemeRecursive(this);
@@ -1536,6 +1742,7 @@ internal sealed class MainForm : Form
             case TextBox text:
                 text.BackColor = InputBack;
                 text.ForeColor = ForeText;
+                text.BorderStyle = BorderStyle.None;
                 break;
             case ComboBox combo:
                 combo.BackColor = InputBack;
@@ -1553,9 +1760,9 @@ internal sealed class MainForm : Form
             case Button button:
                 button.FlatStyle = FlatStyle.Flat;
                 button.FlatAppearance.BorderSize = 1;
-                button.FlatAppearance.BorderColor = Color.FromArgb(0, 150, 170);
-                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(0, 40, 55);
-                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(0, 25, 40);
+                button.FlatAppearance.BorderColor = InputBorder;
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(35, 40, 49);
+                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(30, 35, 43);
                 break;
         }
 
@@ -1571,10 +1778,10 @@ internal sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             BackColor = SectionBack,
-            BorderColor = Color.FromArgb(0, 180, 200),
-            CornerRadius = 16,
+            BorderColor = InputBorder,
+            CornerRadius = 8,
             Padding = padding,
-            Margin = new Padding(0, 0, 0, 14)
+            Margin = new Padding(0)
         };
     }
 
@@ -1583,9 +1790,9 @@ internal sealed class MainForm : Form
         return new Label
         {
             AutoSize = true,
-            Text = "> " + text,
-            Font = new Font("Consolas", 10F, FontStyle.Bold),
-            ForeColor = AccentColor,
+            Text = text,
+            Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+            ForeColor = ForeText,
             Margin = new Padding(0)
         };
     }
@@ -1596,7 +1803,7 @@ internal sealed class MainForm : Form
         {
             AutoSize = true,
             Text = text,
-            Font = new Font("Consolas", 7.5F),
+            Font = new Font("Segoe UI", 8.5F),
             ForeColor = SecondaryText,
             Margin = new Padding(0, 4, 0, 0)
         };
@@ -1613,12 +1820,12 @@ internal sealed class MainForm : Form
             Margin = new Padding(0, 0, 14, 0)
         };
 
-        label.Font = new Font("Consolas", 8F, FontStyle.Regular);
+        label.Font = new Font("Segoe UI", 8F, FontStyle.Regular);
         label.ForeColor = SecondaryText;
-        label.Margin = new Padding(0, 0, 0, 6);
+        label.Margin = new Padding(0, 0, 0, 5);
 
         input.Width = width;
-        input.Height = 34;
+        input.Height = 30;
         input.Margin = new Padding(0);
 
         panel.Controls.Add(label, 0, 0);
@@ -1637,12 +1844,12 @@ internal sealed class MainForm : Form
             Margin = new Padding(0, 0, 14, 0)
         };
 
-        label.Font = new Font("Consolas", 8F, FontStyle.Regular);
+        label.Font = new Font("Segoe UI", 8F, FontStyle.Regular);
         label.ForeColor = SecondaryText;
-        label.Margin = new Padding(0, 0, 0, 6);
+        label.Margin = new Padding(0, 0, 0, 5);
 
         input.Width = width;
-        input.Height = 34;
+        input.Height = 30;
         input.Margin = new Padding(0);
 
         panel.Controls.Add(label, 0, 0);
@@ -1661,12 +1868,12 @@ internal sealed class MainForm : Form
             Margin = new Padding(0, 0, 14, 0)
         };
 
-        label.Font = new Font("Consolas", 8F);
+        label.Font = new Font("Segoe UI", 8F);
         label.ForeColor = SecondaryText;
-        label.Margin = new Padding(0, 0, 0, 6);
+        label.Margin = new Padding(0, 0, 0, 5);
 
         input.Dock = DockStyle.Top;
-        input.Height = 34;
+        input.Height = 30;
         input.Margin = new Padding(0);
 
         host.Controls.Add(label, 0, 0);
@@ -1680,82 +1887,26 @@ internal sealed class MainForm : Form
         button.Height = height;
         button.Margin = new Padding(0, 0, 10, 0);
         button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderSize = primary ? 0 : 1;
-        button.FlatAppearance.BorderColor = primary ? AccentColor : Color.FromArgb(0, 150, 170);
-        button.BackColor = primary ? AccentColor : Color.FromArgb(5, 5, 15);
-        button.ForeColor = primary ? Color.FromArgb(3, 3, 8) : AccentColor;
-        button.Font = new Font("Consolas", 8.5F, primary ? FontStyle.Bold : FontStyle.Regular);
+        button.FlatAppearance.BorderSize = 1;
+        button.FlatAppearance.BorderColor = primary ? AccentColor : InputBorder;
+        button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(75, 142, 220) : Color.FromArgb(35, 40, 49);
+        button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(55, 118, 190) : Color.FromArgb(30, 35, 43);
+        button.BackColor = primary ? AccentColor : PanelBack;
+        button.ForeColor = primary ? Color.FromArgb(8, 12, 18) : ForeText;
+        button.Font = new Font("Segoe UI", 8.5F, primary ? FontStyle.Bold : FontStyle.Regular);
     }
 
     private static void StyleCheckBox(CheckBox checkBox)
     {
-        checkBox.Font = new Font("Consolas", 8.5F);
+        checkBox.AutoSize = false;
+        checkBox.AutoEllipsis = true;
+        checkBox.Dock = DockStyle.Fill;
+        checkBox.Font = new Font("Segoe UI", 8.5F);
         checkBox.ForeColor = ForeText;
-        checkBox.Margin = new Padding(0, 0, 18, 8);
-        checkBox.Padding = new Padding(0, 4, 0, 0);
+        checkBox.Margin = new Padding(0, 0, 10, 0);
+        checkBox.Padding = new Padding(0, 2, 0, 0);
         checkBox.UseVisualStyleBackColor = false;
         checkBox.BackColor = Color.Transparent;
-    }
-
-    private void PrepareTelemetryCard(TelemetryCard card)
-    {
-        card.Dock = DockStyle.Fill;
-        card.Margin = new Padding(0);
-        card.BackColor = CardBack;
-    }
-
-    private static Control WrapWithMargin(Control control)
-    {
-        var host = new Panel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(6),
-            BackColor = Color.Transparent,
-            Margin = new Padding(0)
-        };
-        control.Dock = DockStyle.Fill;
-        host.Controls.Add(control);
-        return host;
-    }
-
-    private RoundedPanel CreateMiniMetricPanel(Label titleLabel, Label valueLabel, SparklineGraph sparkline)
-    {
-        var panel = new RoundedPanel
-        {
-            Dock = DockStyle.Fill,
-            CornerRadius = 14,
-            BorderColor = Color.FromArgb(0, 100, 130),
-            BackColor = CardBack,
-            Padding = new Padding(14, 12, 14, 12),
-            Margin = new Padding(0)
-        };
-
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 3,
-            BackColor = Color.Transparent
-        };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        titleLabel.Margin = new Padding(0);
-        titleLabel.ForeColor = SecondaryText;
-
-        valueLabel.Margin = new Padding(0, 4, 0, 8);
-        valueLabel.ForeColor = ForeText;
-
-        sparkline.Dock = DockStyle.Fill;
-        sparkline.BackColor = Color.Transparent;
-
-        layout.Controls.Add(titleLabel, 0, 0);
-        layout.Controls.Add(valueLabel, 0, 1);
-        layout.Controls.Add(sparkline, 0, 2);
-
-        panel.Controls.Add(layout);
-        return panel;
     }
 
     private static Control CreateStatusMetric(Label? title, Label value)
@@ -1895,8 +2046,13 @@ internal sealed class MainForm : Form
                 "settings.lowPowerWhenIdle" => "Low power when idle",
                 "settings.idleSeconds" => "Idle timeout (s)",
                 "settings.lowPowerInterval" => "Low power interval (ms)",
+                "settings.tempAlerts" => "Temperature alerts",
+                "settings.cpuTempAlert" => "CPU alert (°C)",
+                "settings.gpuTempAlert" => "GPU alert (°C)",
                 "settings.cpuTempPref" => "CPU temp sensor",
                 "settings.gpuTempPref" => "GPU temp sensor",
+                "alert.cpuTemp" => "⚠ CPU TEMP {0:0}°C exceeds {1}°C!",
+                "alert.gpuTemp" => "⚠ GPU TEMP {0:0}°C exceeds {1}°C!",
                 "settings.save" => "Save Settings",
                 "group.preview" => "Current Telemetry",
                 "group.log" => "Log",
@@ -1943,6 +2099,36 @@ internal sealed class MainForm : Form
                 "preview.monitorState" => "Monitor state:",
                 "preview.displaySleep" => "Display sleep request:",
                 "preview.packet" => "Packet:",
+                "group.link" => "LINK",
+                "group.link.sub" => "Serial transport and live streaming",
+                "group.settings" => "SETTINGS",
+                "group.settings.sub" => "Behavior, startup, sensor preference and idle profile",
+                "group.debug" => "DEBUG",
+                "group.debug.sub" => "Live sensor values and last serial packet payload",
+                "dbg.testWake" => "Test Sleep/Wake",
+                "dbg.testOverload" => "Test Overload",
+                "dbg.testTempAlert" => "Test High Temp",
+                "dbg.cpu" => "CPU",
+                "dbg.gpu" => "GPU",
+                "dbg.memory" => "MEMORY",
+                "dbg.power" => "POWER",
+                "dbg.network" => "NETWORK",
+                "dbg.disks" => "DISKS",
+                "dbg.gpuRaw" => "GPU RAW SENSORS",
+                "dbg.load" => "Load",
+                "dbg.temp" => "Temp",
+                "dbg.cores" => "Cores",
+                "dbg.threads" => "threads",
+                "dbg.vramUsed" => "VRAM used",
+                "dbg.vramPct" => "VRAM %",
+                "dbg.ramUsed" => "RAM used",
+                "dbg.ramPct" => "RAM %",
+                "dbg.virtual" => "Pagefile",
+                "dbg.virtualPct" => "Pagefile %",
+                "dbg.total" => "Total",
+                "dbg.down" => "Down",
+                "dbg.up" => "Up",
+                "dbg.noDisks" => "no disk data",
                 "lang.czech" => "Czech",
                 "lang.english" => "English",
                 "pref.auto" => "Auto",
@@ -1986,8 +2172,13 @@ internal sealed class MainForm : Form
             "settings.lowPowerWhenIdle" => "Úsporný režim při neaktivitě",
             "settings.idleSeconds" => "Neaktivita (s)",
             "settings.lowPowerInterval" => "Interval úspory (ms)",
+            "settings.tempAlerts" => "Teplotní upozornění",
+            "settings.cpuTempAlert" => "CPU alert (°C)",
+            "settings.gpuTempAlert" => "GPU alert (°C)",
             "settings.cpuTempPref" => "Senzor CPU teploty",
             "settings.gpuTempPref" => "Senzor GPU teploty",
+            "alert.cpuTemp" => "⚠ CPU TEPLOTA {0:0}°C překročila {1}°C!",
+            "alert.gpuTemp" => "⚠ GPU TEPLOTA {0:0}°C překročila {1}°C!",
             "settings.save" => "Uložit nastavení",
             "group.preview" => "Aktuální telemetrie",
             "group.log" => "Log",
@@ -2034,6 +2225,36 @@ internal sealed class MainForm : Form
             "preview.monitorState" => "Stav monitoru:",
             "preview.displaySleep" => "Požadavek uspání:",
             "preview.packet" => "Paket:",
+            "group.link" => "PŘIPOJENÍ",
+            "group.link.sub" => "Sériový přenos a živé přeposílání dat",
+            "group.settings" => "NASTAVENÍ",
+            "group.settings.sub" => "Chování, spouštění, preference senzorů a úsporný profil",
+            "group.debug" => "DEBUG",
+            "group.debug.sub" => "Živé hodnoty senzorů a poslední odeslaný paket",
+            "dbg.testWake" => "Test uspání/probuzení",
+            "dbg.testOverload" => "Test vytížení",
+            "dbg.testTempAlert" => "Test teploty",
+            "dbg.cpu" => "CPU",
+            "dbg.gpu" => "GPU",
+            "dbg.memory" => "PAMĚŤ",
+            "dbg.power" => "SPOTŘEBA",
+            "dbg.network" => "SÍŤ",
+            "dbg.disks" => "DISKY",
+            "dbg.gpuRaw" => "GPU SUROVÉ SENZORY",
+            "dbg.load" => "Využití",
+            "dbg.temp" => "Teplota",
+            "dbg.cores" => "Jádra",
+            "dbg.threads" => "vláken",
+            "dbg.vramUsed" => "VRAM",
+            "dbg.vramPct" => "VRAM %",
+            "dbg.ramUsed" => "RAM",
+            "dbg.ramPct" => "RAM %",
+            "dbg.virtual" => "Pagefile",
+            "dbg.virtualPct" => "Pagefile %",
+            "dbg.total" => "Celkem",
+            "dbg.down" => "Stahování",
+            "dbg.up" => "Odesílání",
+            "dbg.noDisks" => "žádná data",
             "lang.czech" => "Čeština",
             "lang.english" => "Angličtina",
             "pref.auto" => "Auto",
@@ -2082,33 +2303,6 @@ internal sealed class MainForm : Form
     private static string FormatW(float value)
     {
         return value < 0f ? "N/A" : $"{value:0.0} W";
-    }
-
-    private static string FormatDisks(IReadOnlyList<DiskUsageSample> disks)
-    {
-        if (disks.Count == 0)
-        {
-            return "N/A";
-        }
-
-        var parts = new List<string>(disks.Count);
-        for (int i = 0; i < disks.Count; i++)
-        {
-            DiskUsageSample disk = disks[i];
-            parts.Add($"{disk.Label}:{disk.UsagePercent:0}%");
-        }
-
-        return string.Join("   ", parts);
-    }
-
-    private static string FormatVramSubtitle(HardwareSample sample)
-    {
-        if (sample.GpuMemoryUsedGb < 0f || sample.GpuMemoryTotalGb <= 0f)
-        {
-            return "VRAM data unavailable";
-        }
-
-        return $"{sample.GpuMemoryUsedGb:0.0} / {sample.GpuMemoryTotalGb:0.0} GB";
     }
 
     private string DisplayStateLabel(DisplayState state)

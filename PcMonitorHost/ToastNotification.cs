@@ -10,6 +10,8 @@ internal sealed class ToastNotification : Control
     private readonly Label _textLabel;
     private readonly System.Windows.Forms.Timer _fadeTimer;
     private readonly System.Windows.Forms.Timer _hideTimer;
+    private readonly EventHandler _fadeInHandler;
+    private readonly EventHandler _fadeOutHandler;
 
     private float _opacity = 1f;
     private bool _isShowing;
@@ -35,9 +37,12 @@ internal sealed class ToastNotification : Control
 
         Controls.Add(_textLabel);
 
+        _fadeInHandler = (_, _) => OnFadeTick();
+        _fadeOutHandler = FadeOutTick;
+
         _fadeTimer = new System.Windows.Forms.Timer();
         _fadeTimer.Interval = 20;
-        _fadeTimer.Tick += (_, _) => OnFadeTick();
+        _fadeTimer.Tick += _fadeInHandler;
 
         _hideTimer = new System.Windows.Forms.Timer();
         _hideTimer.Interval = 3000;
@@ -66,6 +71,11 @@ internal sealed class ToastNotification : Control
 
         // Fade in
         _hideTimer.Stop();
+        _fadeTimer.Stop();
+        _fadeTimer.Tick -= _fadeOutHandler;
+        _fadeTimer.Tick -= _fadeInHandler;
+        _fadeTimer.Tick += _fadeInHandler;
+        _fadeTimer.Interval = 20;
         _fadeTimer.Start();
         _hideTimer.Interval = durationMs;
     }
@@ -92,11 +102,11 @@ internal sealed class ToastNotification : Control
         _isShowing = false;
         _hideTimer.Stop();
         _fadeTimer.Interval = 30;
-        _fadeTimer.Start();
 
-        // Override tick for fade out
-        _fadeTimer.Tick -= (_, _) => OnFadeTick();
-        _fadeTimer.Tick += FadeOutTick;
+        _fadeTimer.Tick -= _fadeInHandler;
+        _fadeTimer.Tick -= _fadeOutHandler;
+        _fadeTimer.Tick += _fadeOutHandler;
+        _fadeTimer.Start();
     }
 
     private void FadeOutTick(object? sender, EventArgs e)
@@ -110,9 +120,9 @@ internal sealed class ToastNotification : Control
         {
             _fadeTimer.Stop();
             Visible = false;
-            // Restore original tick
-            _fadeTimer.Tick -= FadeOutTick;
-            _fadeTimer.Tick += (_, _) => OnFadeTick();
+            _fadeTimer.Tick -= _fadeOutHandler;
+            _fadeTimer.Tick -= _fadeInHandler;
+            _fadeTimer.Tick += _fadeInHandler;
             _fadeTimer.Interval = 20;
         }
     }

@@ -1,0 +1,342 @@
+PC Monitor - kontrola projektu
+Datum kontroly: 2026-05-13
+
+Stav po opravach:
+- Nalezy z tohoto reportu byly opraveny v aktualnim workspace.
+- Opraven ACK timeout pred prvnim ACK.
+- Upraven watchdog, aby nespoustel paralelni ReadSample().
+- Opraven fade-in/fade-out handler toast notifikaci.
+- Firmware spotrebovava jednorazove alert flagy a ignoruje je pri stale stavu.
+- CRC token musi byt posledni cast paketu a neprijima trailing text.
+- Odstranen nepouzity host UI kod pro odpojene telemetry cards.
+- PDH GPU counter refresh uz nezapisuje nove countery po Dispose.
+- README obsahuje `ta` a admin rezim je sladenejsi s manifestem.
+- diagram.json obsahuje GPIO10 -> LED/BL.
+- Pridan jednoduchy test projekt PcMonitorHost.Tests pro packet formatter a CRC.
+- Overeni po opravach: C# solution build OK, PcMonitorHost.Tests OK, Arduino compile OK.
+
+Rozsah:
+- Firmware: Pc monitor.ino
+- Host aplikace: PcMonitorHost/*.cs, PcMonitorHost.csproj, app.manifest
+- Dokumentace a pomocne soubory: README.md, diagram.json, libraries.txt, Run-PcMonitorHost-Admin.ps1
+
+Overeni:
+- Arduino firmware se zkompiloval pro esp32:esp32:nologo_esp32c3_super_mini.
+  Vysledek: OK, 380890 B flash (29 %), 20816 B RAM (6 %).
+- C# host aplikace se zkompilovala z ciste docasne kopie projektu.
+  Vysledek: OK, 0 warningu, 0 erroru.
+- Zdrojove soubory jsem neupravoval. Vytvoren byl pouze tento report.
+- Repo uz pred kontrolou obsahovalo necommitnute zmeny v .ino, C# souborech, README a EXE vystupech; nalezy jsou k aktualnimu stavu workspace.
+
+
+Jak projekt funguje
+===================
+
+Projekt ma dve hlavni casti:
+
+1. Windows host aplikace PcMonitorHost
+- WinForms aplikace cte telemetrii PC pres LibreHardwareMonitor, WinAPI, WMI a performance countery.
+- Hlavni soubory:
+  - PcMonitorHost/Program.cs: start aplikace, priorita procesu, inicializace WinForms.
+  - PcMonitorHost/MainForm.cs: UI, COM port, reconnect, ACK timeouty, nastaveni, tray, alerty.
+  - PcMonitorHost/HardwareMonitorService.cs: cteni CPU/GPU/RAM/site/disku/power dat.
+  - PcMonitorHost/SerialPacketFormatter.cs: sklada radek DATA;...;crc=XXXX.
+  - PcMonitorHost/SerialService.cs: otevreni COM portu, odesilani radku, cteni ACK.
+
+2. ESP32-C3 firmware
+- Pc monitor.ino ceka na serial radky ve formatu DATA;key=value;...;crc=XXXX.
+- Paket zvaliduje pres CRC16-CCITT, rozparsuje hodnoty a ulozi je do struktury Telemetry.
+- Po validnim paketu posila zpet ACK.
+- Displej ILI9341 kresli dashboard: CPU, GPU, RAM, VRAM, sit, disky, power, vlakna CPU, stav spojeni.
+- Pri `id=1` uspava displej a zhasina backlight na GPIO10.
+- Alerty:
+  - overload alert automaticky pri vysokem CPU+GPU nebo rucne pres `oa=1`;
+  - high-temp alert pres `ta=1`.
+
+Serial format:
+- Host posila: DATA;cpu=...;ct=...;...;id=0;oa=0;ta=0;crc=XXXX
+- ESP odpovida: ACK
+
+
+Nalezy serazene podle zavaznosti
+================================
+
+[VYSOKA] 1. ACK timeout se zapne az po prvnim ACK
+Soubory:
+- PcMonitorHost/MainForm.cs:1230-1267
+
+Problem:
+- CheckAckTimeout() vraci hned zpet, pokud `_ackSeen` jeste nikdy nebylo true.
+- Pokud se COM port otevre, ale pripojene zarizeni neposila ACK, aplikace muze zustat ve stavu "pripojeno" bez reconnectu donekonecna.
+
+Dopad:
+- Spatny COM port, zaseknuty ESP nebo jine zarizeni na COM portu nemusi byt automaticky odpojeno.
+- Auto reconnect se v teto situaci nespusti.
+
+Doporuceni:
+- Ukladat cas posledniho odeslani i pred prvnim ACK a timeoutovat i stav "cekam na prvni ACK".
+
+
+[VYSOKA] 2. Watchdog muze spustit vice ReadSample() najednou
+Soubory:
+- PcMonitorHost/MainForm.cs:1042-1090
+- PcMonitorHost/MainForm.cs:1197-1207
+- PcMonitorHost/HardwareMonitorService.cs:84-279
+
+Problem:
+- Pokud ReadSample() trva pres 8 sekund, watchdog jen nastavi `_sendInProgress = false`.
+- Puvodni Task.Run(_monitorService.ReadSample) ale porad bezi.
+- Dalsi tick pak muze spustit dalsi ReadSample() nad stejnou instanci HardwareMonitorService.
+
+Dopad:
+- LibreHardwareMonitor, WMI cache, sitove snapshoty a disk query nejsou kolem celeho ReadSample() zamcene.
+- Muze vzniknout soubeh, divne hodnoty, vyjimky nebo zablokovane background tasky.
+
+Doporuceni:
+- Nedovolovat paralelni ReadSample(); misto resetu flagu pouzit cancellation/timeout model, nebo ReadSample() serializovat lockem.
+
+
+[VYSOKA] 3. Toast notifikace ma rozbity fade-out handler
+Soubory:
+- PcMonitorHost/ToastNotification.cs:38-44
+- PcMonitorHost/ToastNotification.cs:90-116
+
+Problem:
+- Handler je pridan jako anonymni lambda: `_fadeTimer.Tick += (_, _) => OnFadeTick();`
+- Pri odhlaseni se pouziva nova anonymni lambda: `_fadeTimer.Tick -= (_, _) => OnFadeTick();`
+- To neodhlasi puvodni handler.
+- Behem fade-out tedy stale bezi OnFadeTick, ktery timer zastavi, zatimco FadeOutTick se nedostane k dokonceni schovani.
+
+Dopad:
+- Toast muze zustat viset na obrazovce.
+- Opakovane alerty mohou pridavat dalsi Tick handlery.
+
+Doporuceni:
+- Pouzit pojmenovany EventHandler pro fade-in a fade-out, nebo jeden Tick handler se stavem animace.
+
+
+[STREDNI] 4. Jednorazove alert flagy ve firmware nejsou spotrebovane
+Soubory:
+- Pc monitor.ino:883-898
+- Pc monitor.ino:977-988
+
+Problem:
+- `telemetry.overloadAlertRequested` a `telemetry.tempAlertRequested` zustanou true az do dalsiho prijateho paketu.
+- Pokud prijde paket s `oa=1` nebo `ta=1` a pak se spojeni zastavi, firmware muze alert po skonceni spoustet znovu.
+- `updateTempAlertState(bool stale)` parametr stale vubec nepouziva.
+- Overload force trigger se vyhodnocuje pred kontrolou stale stavu.
+
+Dopad:
+- Po ztrate spojeni hned po alert paketu se muze displej opakovane prepinat do alert overlaye.
+
+Doporuceni:
+- Po startu alertu flag spotrebovat, napr. nastavit ho ve firmware zpet na false, nebo pamatovat ID/edge eventu.
+- U force alertu zvazit ignorovani pri stale stavu.
+
+
+[STREDNI] 5. CRC nechrani data pridana za `;crc=`
+Soubory:
+- Pc monitor.ino:2031-2051
+- Pc monitor.ino:431-529
+
+Problem:
+- validateCrc() najde prvni `;crc=`, spocita CRC jen pro cast pred nim a nekontroluje, ze CRC token je posledni.
+- `strtol()` prijme hexadecimalni zacatek hodnoty a trailing text neresi.
+- processLine() pak dal parsuje tokeny za `crc`.
+
+Dopad:
+- Paket typu `DATA;cpu=10;crc=VALID;gpu=99` muze projit CRC pro cast pred crc a pritom zpracovat neoverena pole za crc.
+- V beznem lokalnim serial provozu je riziko mensi, ale integritni kontrola neni kompletni.
+
+Doporuceni:
+- Vyadovat, aby za CRC hodnotou byl konec radku.
+- Alternativne po validaci utnout retezec na `;crc=`.
+
+
+[STREDNI] 6. Host ma mrtvy nebo odpojeny UI kod pro telemetry cards
+Soubory:
+- PcMonitorHost/MainForm.cs:145-154
+- PcMonitorHost/MainForm.cs:636-655
+- PcMonitorHost/MainForm.cs:1851-1909
+- PcMonitorHost/MainForm.cs:2304-2329
+
+Problem:
+- `_cpuCard`, `_gpuCard`, `_vramCard`, `_ramCard`, `_cpuTempCard`, `_gpuTempCard`, `_powerCard`, `_netSparkline`, `_diskSparkline` jsou deklarovane, ale podle hledani v projektu nejsou pripojene do UI ani aktualizovane.
+- BuildContentArea() pripojuje pouze debug panel a log panel.
+- Metody PrepareTelemetryCard(), WrapWithMargin(), CreateMiniMetricPanel(), FormatDisks() a FormatVramSubtitle() vypadaji jako zbytek starsiho dashboard UI.
+
+Dopad:
+- Host aplikace sice posila data do ESP, ale lokalni "current telemetry" UI cast muze chybet proti zameru.
+- Kod je tezsi udrzovat, protoze v projektu zustavaji nepouzite komponenty.
+
+Doporuceni:
+- Bud telemetry cards znovu zapojit do UI a aktualizovat v UpdateDashboard(), nebo mrtvy kod odstranit.
+
+
+[STREDNI] 7. Background PDH refresh muze po Dispose znovu nastavit countery
+Soubory:
+- PcMonitorHost/HardwareMonitorService.cs:72-75
+- PcMonitorHost/HardwareMonitorService.cs:281-299
+- PcMonitorHost/HardwareMonitorService.cs:807-848
+
+Problem:
+- RefreshGpu3dCounters() bezi pres Task.Run().
+- Dispose() countery vynuluje a zavre Computer, ale neceka na bezici refresh task.
+- RefreshGpu3dCounters() nekontroluje `_disposed` pred zapsanim `_gpu3dCounters = newCounters`.
+
+Dopad:
+- Pri ukoncovani aplikace muze background task vytvorit PerformanceCountery po Dispose a nechat je zit mimo normalni cleanup.
+
+Doporuceni:
+- Pri dispose oznacit stav predem, refresh task ignorovat po `_disposed`, nebo pouzit CancellationToken / sledovat task.
+
+
+[NIZKA] 8. README nepopisuje aktualni `ta` pole v serial paketu
+Soubory:
+- PcMonitorHost/SerialPacketFormatter.cs:31-34
+- Pc monitor.ino:523-525
+- README.md:143-166
+
+Problem:
+- Kod posila a firmware cte `ta` pro high temperature alert.
+- README priklad paketu a seznam klicu konci u `oa` a `crc`; `ta` chybi.
+
+Dopad:
+- Pri rucnim testovani serial protokolu nebo upravach firmware muze chybet informace o temp alertu.
+
+Doporuceni:
+- Doplnit `ta=0` do prikladu a popsat `ta` v seznamu klicu.
+
+
+[NIZKA] 9. Manifest vynucuje administratora, README ho popisuje spis jako doporuceni
+Soubory:
+- PcMonitorHost/app.manifest:7
+- README.md:186
+- Run-PcMonitorHost-Admin.ps1:1
+
+Problem:
+- Manifest ma `requestedExecutionLevel level="requireAdministrator"`.
+- README pise, ze pro presnejsi teploty je vhodne spoustet aplikaci jako Administrator.
+- Soucasne existuje specialni Run-PcMonitorHost-Admin.ps1, ktery je pri requireAdministrator castecně redundantni.
+
+Dopad:
+- Aplikace se bude pokazde ptat na UAC, i kdyz uzivatel nechce admin rezim.
+- Dokumentace muze pusobit nepresne.
+
+Doporuceni:
+- Rozhodnout, jestli admin ma byt povinny nebo volitelny, a sladit manifest, README i spousteci skript.
+
+
+[NIZKA] 10. diagram.json neobsahuje backlight pin GPIO10
+Soubory:
+- Pc monitor.ino:14-16
+- README.md:117
+- diagram.json
+
+Problem:
+- Firmware a README pocitaji s LED/BL na GPIO10.
+- diagram.json ma zapojene VCC, GND, CS, RST, DC, MOSI, SCK, MISO, ale backlight pin nezobrazuje.
+
+Dopad:
+- Podle diagramu nemusi byt jasne, proc sleep fyzicky nezhasina podsvit.
+
+Doporuceni:
+- Doplnit BL/LED propojeni do diagramu, pokud ho Wokwi soucastka podporuje, nebo to explicitne napsat do poznamky.
+
+
+[NIZKA] 11. Chybi automaticke testy pro nejrizikovejsi casti
+Soubory:
+- Projekt nema test project.
+
+Problem:
+- SerialPacketFormatter, CRC logika, parser na ESP strane a reconnect/ACK stavovy automat nejsou pokryte testy.
+
+Dopad:
+- Budou se snadneji vracet chyby ve formatu paketu, CRC nebo reconnect logice.
+
+Doporuceni:
+- Pridat minimalni testy pro:
+  - CRC16 shodu host vs firmware test vector;
+  - format DATA paketu vcetne `ta`;
+  - ACK timeout pred prvnim ACK;
+  - serial parser edge cases.
+
+
+Poznamky k build artefaktum
+===========================
+
+- PcMonitorHost/bin a PcMonitorHost/obj v projektu existuji, ale jsou ignorovane pres .gitignore.
+- Pri overeni jsem C# build delal z docasne kopie bez bin/obj, aby stavajici artefakty v projektu neovlivnily vysledek ani se nemenily zdrojove soubory.
+- PcMonitorHost_EXE obsahuje build vystupy a v git statusu jsou zmenene; to neni runtime bug, ale je dobre hlidat, jestli maji byt EXE/PDB v repozitari verzovane.
+
+
+Shrnuti
+=======
+
+Projekt jako celek dava smysl a obe casti se kompilují. Nejdulezitejsi realne problemy jsou v runtime chovani:
+1. ACK timeout nefunguje pred prvnim ACK.
+2. Watchdog muze dovolit soubezne ReadSample().
+3. Toast fade-out je rozbity kvuli anonymnim handlerum.
+4. Jednorazove alert flagy ve firmware se mohou pri vypadku spojeni opakovat.
+5. CRC parser akceptuje neoverena data za crc tokenem.
+
+Tyto body bych resil pred dalsim rozsiranim UI nebo telemetrie.
+
+
+Stav po RAM optimalizaci
+========================
+
+Opraveno:
+1. Debug UI uz neprepisuje velke TextBoxy kazdy odesilaci interval (~70 ms).
+   - Aktualizace debug panelu je omezena na 500 ms.
+   - Sber a odesilani telemetrie zustava podle nastaveneho intervalu.
+   - Snizuje to pocet alokaci StringBuilder/string a tlak na GC.
+
+2. SerialService uz pri parsovani prijatych radku nedela opakovane `_rxBuffer.ToString()`.
+   - Novy radek se hleda primo ve StringBuilderu.
+   - Mene kratkodobych string alokaci pri prichozich ACK/datech.
+
+3. RoundedPanel pri resize uvolnuje predchozi Region.
+   - Predtim mohl zustavat stary GDI Region handle.
+   - To mohlo pri dlouhem behu a resize/minimalizaci zvysovat spotrebu GDI prostredku.
+
+4. WMI dotazy na disk a CPU fallback explicitne uvolnuji ManagementObjectCollection a jednotlive ManagementObject.
+   - Snizuje riziko native/WMI handle leaku.
+
+5. Disk WMI dotaz uz pri timeoutu nespousti porad dalsi paralelni dotazy.
+   - Pokud WMI zatuhne, aplikace vraci posledni cache a nepumpuje nove background tasky.
+
+6. FormClosing explicitne disposuje WinForms timery.
+
+7. Firmware uz nevytvari samostatny sprite pro power panel.
+   - Uspora runtime heapu na ESP32-C3 je priblizne 96 * 60 * 2 = 11 520 bajtu plus rezie sprite.
+   - Power panel se kresli primo na TFT.
+
+Overeni:
+- `dotnet build .\PcMonitorHost\PcMonitorHost.csproj -c Debug`: OK, 0 warnings, 0 errors.
+- `dotnet run --project .\PcMonitorHost.Tests\PcMonitorHost.Tests.csproj -c Debug`: OK.
+- `dotnet publish ... -o .\PcMonitorHost_EXE`: OK.
+- `arduino-cli compile --fqbn esp32:esp32:esp32c3 ".\Pc monitor.ino"`: OK.
+  - Sketch: 406540 bytes (31%).
+  - Global variables: 21452 bytes (6%), 306228 bytes free.
+
+Poznamka:
+- Firmware jsem po teto RAM optimalizaci jen zkompiloval, nenahraval jsem ho do ESP32.
+
+
+Stav po oprave COM6 reconnect smycky
+====================================
+
+Problem:
+- Firmware byl nahrany pres obecny FQBN `esp32:esp32:esp32c3`, kde je `USB CDC On Boot` defaultne vypnute.
+- Upload pres COM6 fungoval, ale runtime `Serial` nebyl dostupny na stejnem COM portu.
+- Host po odeslani DATA nedostal `ACK`, vyhodnotil ACK timeout a zacal se porad odpojovat/pripojovat.
+
+Oprava:
+- Firmware byl znovu zkompilovan a nahran s `CDCOnBoot=cdc`.
+- Spravny FQBN pro tento projekt:
+  `esp32:esp32:esp32c3:CDCOnBoot=cdc`
+- README bylo upraveno, aby budouci compile/upload prikazy obsahovaly USB CDC.
+
+Overeni:
+- Rucni serial test na COM6 poslal platny DATA paket s CRC a ESP odpovedelo `ACK`.

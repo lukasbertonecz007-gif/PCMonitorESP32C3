@@ -1,42 +1,122 @@
+using System.Diagnostics;
 using Microsoft.Win32;
 
 namespace PcMonitorHost;
 
 internal static class StartupManager
 {
-    private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string ValueName = "PcMonitorHost";
+    private const string TaskName = "PcMonitorHost";
+    private const string LegacyRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string LegacyValueName = "PcMonitorHost";
 
     public static bool IsEnabled()
     {
-        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-        string? value = key?.GetValue(ValueName) as string;
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return false;
-        }
-
-        return string.Equals(value.Trim(), BuildStartupCommand(), StringComparison.OrdinalIgnoreCase);
+        SchtasksResult result = RunSchtasks("/Query", "/TN", TaskName);
+        return result.ExitCode == 0;
     }
 
     public static void SetEnabled(bool enabled)
     {
-        using RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true)
-            ?? throw new InvalidOperationException("Cannot open startup registry key.");
+        DeleteLegacyRunValue();
 
         if (enabled)
         {
-            key.SetValue(ValueName, BuildStartupCommand(), RegistryValueKind.String);
+            CreateStartupTask();
         }
         else
         {
-            key.DeleteValue(ValueName, throwOnMissingValue: false);
+            DeleteStartupTask();
         }
     }
 
-    private static string BuildStartupCommand()
+    private static void CreateStartupTask()
     {
-        string exePath = Application.ExecutablePath;
-        return $"\"{exePath}\"";
+        string command = $"\"{Application.ExecutablePath}\"";
+        SchtasksResult result = RunSchtasks(
+            "/Create",
+            "/TN", TaskName,
+            "/SC", "ONLOGON",
+            "/RL", "HIGHEST",
+            "/TR", command,
+            "/F");
+
+        if (result.ExitCode != 0)
+        {
+            throw new InvalidOperationException(BuildErrorMessage("Cannot create startup task.", result));
+        }
     }
+
+    private static void DeleteStartupTask()
+    {
+        SchtasksResult query = RunSchtasks("/Query", "/TN", TaskName);
+        if (query.ExitCode != 0)
+        {
+            return;
+        }
+
+        SchtasksResult result = RunSchtasks("/Delete", "/TN", TaskName, "/F");
+        if (result.ExitCode != 0)
+        {
+            throw new InvalidOperationException(BuildErrorMessage("Cannot delete startup task.", result));
+        }
+    }
+
+    private static void DeleteLegacyRunValue()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(LegacyRunKeyPath, writable: true);
+            key?.DeleteValue(LegacyValueName, throwOnMissingValue: false);
+        }
+        catch
+        {
+            // Registry cleanup is best-effort; scheduled task is the source of truth.
+        }
+    }
+
+    private static SchtasksResult RunSchtasks(params string[] arguments)
+    {
+        using var process = new Process();
+        process.StartInfo = new ProcessStartInfo("schtasks.exe")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        foreach (string argument in arguments)
+        {
+            process.StartInfo.ArgumentList.Add(argument);
+        }
+
+        process.Start();
+
+        if (!process.WaitForExit(5000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+            }
+
+            return new SchtasksResult(-1, string.Empty, "schtasks.exe timed out.");
+        }
+
+        string output = process.StandardOutput.ReadToEnd();
+        string error = process.StandardError.ReadToEnd();
+        return new SchtasksResult(process.ExitCode, output, error);
+    }
+
+    private static string BuildErrorMessage(string message, SchtasksResult result)
+    {
+        string detail = string.IsNullOrWhiteSpace(result.Error) ? result.Output : result.Error;
+        return string.IsNullOrWhiteSpace(detail)
+            ? message
+            : $"{message} {detail.Trim()}";
+    }
+
+    private readonly record struct SchtasksResult(int ExitCode, string Output, string Error);
 }
