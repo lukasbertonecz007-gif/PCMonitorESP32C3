@@ -60,9 +60,9 @@ internal static class AppSettingsStore
         }
 
         int lowPowerInterval = settings.LowPowerIntervalMs;
-        if (lowPowerInterval < 80)
+        if (lowPowerInterval < 250)
         {
-            lowPowerInterval = 80;
+            lowPowerInterval = 250;
         }
         else if (lowPowerInterval > 5000)
         {

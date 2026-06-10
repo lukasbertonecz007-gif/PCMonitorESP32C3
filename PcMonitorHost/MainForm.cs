@@ -4,12 +4,17 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 using Timer = System.Windows.Forms.Timer;
 
 namespace PcMonitorHost;
 
 internal sealed class MainForm : Form
 {
+    private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
+
     private static readonly Color WindowBack = Color.FromArgb(16, 18, 22);
     private static readonly Color PanelBack = Color.FromArgb(21, 24, 29);
     private static readonly Color SectionBack = Color.FromArgb(24, 27, 33);
@@ -44,10 +49,10 @@ internal sealed class MainForm : Form
 
     private readonly NumericUpDown _intervalInput = new()
     {
-        Minimum = 40,
+        Minimum = 100,
         Maximum = 5_000,
-        Increment = 10,
-        Value = 70,
+        Increment = 25,
+        Value = 250,
         Width = 100
     };
 
@@ -86,10 +91,10 @@ internal sealed class MainForm : Form
     private readonly Label _lowPowerIntervalLabel = new() { AutoSize = true };
     private readonly NumericUpDown _lowPowerIntervalInput = new()
     {
-        Minimum = 80,
+        Minimum = 250,
         Maximum = 5000,
-        Increment = 20,
-        Value = 250,
+        Increment = 50,
+        Value = 1000,
         Width = 90
     };
 
@@ -170,13 +175,22 @@ internal sealed class MainForm : Form
     };
 
     private SplitContainer? _contentSplit;
+    private Panel? _workspaceContent;
+    private Button? _activeWorkspaceButton;
+    private readonly Button _debugTabButton = new();
+    private readonly Button _settingsTabButton = new();
+    private readonly Button _logTabButton = new();
+    private WebView2? _webView;
+    private bool _webReady;
+    private Task<HardwareSample>? _sampleReadTask;
 
     private bool _logPanelVisible;
 
     private readonly Timer _sendTimer = new();
     private readonly Timer _reconnectTimer = new();
     private readonly SerialService _serialService = new();
-    private readonly HardwareMonitorService _monitorService = new();
+    private readonly object _monitorLock = new();
+    private HardwareMonitorService? _monitorService;
     private readonly TelemetrySmoother _smoother = new();
 
     private readonly NotifyIcon _trayIcon = new();
@@ -205,6 +219,13 @@ internal sealed class MainForm : Form
     private bool _manualDisconnect;
     private DateTime _lastAutoReconnectLogUtc = DateTime.MinValue;
     private DateTime _lastDebugUiUpdateUtc = DateTime.MinValue;
+    private DateTime _lastSampleReadUtc = DateTime.MinValue;
+    private long _lastSampleReadMs;
+    private HardwareSample? _latestSample;
+    private long _connectionGeneration;
+    private DateTime _lastGpuDumpUtc = DateTime.MinValue;
+    private string _cachedGpuSensorDump = string.Empty;
+    private DateTime _lastWebDebugUpdateUtc = DateTime.MinValue;
 
     private readonly ToastNotification _toast = new();
     private DateTime _lastCpuAlertUtc = DateTime.MinValue;
@@ -222,8 +243,32 @@ internal sealed class MainForm : Form
     private static readonly Guid GuidSessionDisplayStatus = new("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5");
     private static readonly TimeSpan AckTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan AutoReconnectLogInterval = TimeSpan.FromSeconds(6);
-    private static readonly TimeSpan DebugUiUpdateInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan DebugUiUpdateInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan SensorPollInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan IdleSensorPollInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DebugGpuDumpInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan WebDebugUpdateInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan SerialWarmupDelay = TimeSpan.FromSeconds(2);
+    private const int MaxLogCharacters = 60_000;
+    private const int LogTrimTargetCharacters = 50_000;
+
+    private HardwareMonitorService MonitorService
+    {
+        get
+        {
+            lock (_monitorLock)
+            {
+                ObjectDisposedException.ThrowIf(_isExiting, this);
+                if (_monitorService is null)
+                {
+                    _monitorService = new HardwareMonitorService();
+                    _monitorService.SetTempPreferences(_settings.CpuTempPreference, _settings.GpuTempPreference);
+                }
+
+                return _monitorService;
+            }
+        }
+    }
 
     public MainForm()
     {
@@ -233,8 +278,8 @@ internal sealed class MainForm : Form
 
         Text = "PC Monitor Host (ESP32)";
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(1060, 700);
-        Size = new Size(1180, 760);
+        MinimumSize = new Size(1120, 760);
+        Size = new Size(1180, 820);
         Icon = _appIcon;
 
         BuildUi();
@@ -401,31 +446,359 @@ internal sealed class MainForm : Form
 
         PopulateLanguageCombo(_language);
         PopulateTempPreferenceCombos();
-        _monitorService.SetTempPreferences(_settings.CpuTempPreference, _settings.GpuTempPreference);
     }
 
     private void BuildUi()
     {
-        var root = new TableLayoutPanel
+        BackColor = WindowBack;
+        _webView = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = WindowBack
+        };
+
+        Controls.Add(_webView);
+        Controls.Add(_toast);
+        _toast.BringToFront();
+        InitializeWebUi();
+    }
+
+    private async void InitializeWebUi()
+    {
+        if (_webView is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string webRoot = FindWebRootPath();
+            await _webView.EnsureCoreWebView2Async();
+            if (_isExiting || IsDisposed || _webView.IsDisposed)
+            {
+                return;
+            }
+
+            _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+            _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            _webView.CoreWebView2.NavigationCompleted += OnWebNavigationCompleted;
+            _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                "pcmonitor.local",
+                webRoot,
+                CoreWebView2HostResourceAccessKind.Allow);
+            _webView.CoreWebView2.Navigate("https://pcmonitor.local/index.html");
+        }
+        catch (Exception ex)
+        {
+            if (_isExiting || IsDisposed)
+            {
+                return;
+            }
+
+            var fallback = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = ErrorText,
+                BackColor = WindowBack,
+                Text = "WebView2 UI se nepodařilo spustit:\r\n" + ex.Message
+            };
+            Controls.Clear();
+            Controls.Add(fallback);
+        }
+    }
+
+    private void OnWebNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        if (_isExiting || !e.IsSuccess)
+        {
+            return;
+        }
+
+        _webReady = true;
+        PostWebState(includeLogs: true);
+        if (_latestSample is not null)
+        {
+            PostWebTelemetry(_latestSample);
+            PostWebDebug(_latestSample, force: true);
+        }
+    }
+
+    private static string FindWebRootPath()
+    {
+        string[] candidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "wwwroot"),
+            Path.Combine(Environment.CurrentDirectory, "PcMonitorHost", "wwwroot"),
+            Path.Combine(Environment.CurrentDirectory, "wwwroot")
+        ];
+
+        foreach (string candidate in candidates)
+        {
+            if (File.Exists(Path.Combine(candidate, "index.html")))
+            {
+                return candidate;
+            }
+        }
+
+        throw new DirectoryNotFoundException("Nenalezena slozka wwwroot s HTML UI.");
+    }
+
+    private Control BuildConnectionBar()
+    {
+        var container = CreateSectionPanel(new Padding(18, 14, 18, 14));
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.Transparent
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 390));
+
+        var titleStack = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        titleStack.Controls.Add(CreateSectionTitle(T("group.link")));
+        titleStack.Controls.Add(CreateSectionSubtitle(T("group.link.sub")));
+
+        var fields = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(10, 0, 10, 0)
+        };
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33f));
+        fields.Controls.Add(CreateSettingsField(_portLabel, _portCombo), 0, 0);
+        fields.Controls.Add(CreateSettingsField(_baudLabel, _baudInput), 1, 0);
+        fields.Controls.Add(CreateSettingsField(_intervalLabel, _intervalInput), 2, 0);
+
+        var buttonGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        buttonGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        buttonGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        buttonGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
+
+        StyleButton(_refreshPortsButton, false, 0, 36);
+        StyleButton(_connectButton, true, 0, 36);
+        StyleButton(_toggleLogButton, false, 0, 36);
+        _refreshPortsButton.Dock = DockStyle.Fill;
+        _connectButton.Dock = DockStyle.Fill;
+        _toggleLogButton.Dock = DockStyle.Fill;
+        _refreshPortsButton.Margin = new Padding(0, 22, 8, 18);
+        _connectButton.Margin = new Padding(0, 22, 8, 18);
+        _toggleLogButton.Margin = new Padding(0, 22, 0, 18);
+        buttonGrid.Controls.Add(_refreshPortsButton, 0, 0);
+        buttonGrid.Controls.Add(_connectButton, 1, 0);
+        buttonGrid.Controls.Add(_toggleLogButton, 2, 0);
+
+        layout.Controls.Add(titleStack, 0, 0);
+        layout.Controls.Add(fields, 1, 0);
+        layout.Controls.Add(buttonGrid, 2, 0);
+        container.Controls.Add(layout);
+        return container;
+    }
+
+    private Control BuildWorkspaceTabs()
+    {
+        var shell = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = WindowBack,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 0, 0, 12),
+            Padding = new Padding(0)
+        };
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        var tabBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = WindowBack,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+
+        _workspaceContent = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = WindowBack,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+
+        Control debugPage = BuildDebugPanel();
+        Control settingsPage = BuildSettingsPage();
+        Control logPage = BuildLogPanel();
+
+        PrepareWorkspaceTabButton(_debugTabButton, T("group.debug"));
+        PrepareWorkspaceTabButton(_settingsTabButton, T("group.settings"));
+        PrepareWorkspaceTabButton(_logTabButton, "LOG");
+
+        _debugTabButton.Click += (_, _) => SelectWorkspacePage(debugPage, _debugTabButton);
+        _settingsTabButton.Click += (_, _) => SelectWorkspacePage(settingsPage, _settingsTabButton);
+        _logTabButton.Click += (_, _) => SelectWorkspacePage(logPage, _logTabButton);
+
+        tabBar.Controls.Add(_debugTabButton);
+        tabBar.Controls.Add(_settingsTabButton);
+        tabBar.Controls.Add(_logTabButton);
+
+        shell.Controls.Add(tabBar, 0, 0);
+        shell.Controls.Add(_workspaceContent, 0, 1);
+
+        SelectWorkspacePage(debugPage, _debugTabButton);
+        return shell;
+    }
+
+    private static void PrepareWorkspaceTabButton(Button button, string text)
+    {
+        button.Text = text;
+        button.Width = 118;
+        button.Height = 34;
+        button.Margin = new Padding(0, 0, 6, 0);
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 1;
+        button.Font = new Font("Segoe UI", 9F, FontStyle.Bold);
+        button.TextAlign = ContentAlignment.MiddleCenter;
+    }
+
+    private void SelectWorkspacePage(Control page, Button button)
+    {
+        if (_workspaceContent is null)
+        {
+            return;
+        }
+
+        _workspaceContent.SuspendLayout();
+        _workspaceContent.Controls.Clear();
+        page.Dock = DockStyle.Fill;
+        _workspaceContent.Controls.Add(page);
+        _workspaceContent.ResumeLayout();
+
+        _activeWorkspaceButton = button;
+        ApplyWorkspaceTabButtonState(_debugTabButton);
+        ApplyWorkspaceTabButtonState(_settingsTabButton);
+        ApplyWorkspaceTabButtonState(_logTabButton);
+        _logPanelVisible = ReferenceEquals(button, _logTabButton);
+        _toggleLogButton.BackColor = _logPanelVisible ? AccentColor : PanelBack;
+        _toggleLogButton.ForeColor = _logPanelVisible ? Color.FromArgb(8, 12, 18) : ForeText;
+        _toggleLogButton.FlatAppearance.BorderColor = _logPanelVisible ? AccentColor : InputBorder;
+
+        if (ReferenceEquals(button, _debugTabButton) && _latestSample is not null)
+        {
+            _lastDebugUiUpdateUtc = DateTime.MinValue;
+            UpdateDashboard(_latestSample);
+        }
+    }
+
+    private void ApplyWorkspaceTabButtonState(Button button)
+    {
+        bool selected = ReferenceEquals(button, _activeWorkspaceButton);
+        button.BackColor = selected ? AccentColor : PanelBack;
+        button.ForeColor = selected ? Color.FromArgb(8, 12, 18) : ForeText;
+        button.FlatAppearance.BorderColor = selected ? AccentColor : InputBorder;
+        button.FlatAppearance.MouseOverBackColor = selected ? Color.FromArgb(75, 142, 220) : Color.FromArgb(35, 40, 49);
+        button.FlatAppearance.MouseDownBackColor = selected ? Color.FromArgb(55, 118, 190) : Color.FromArgb(30, 35, 43);
+    }
+
+    private Control BuildAppHeader()
+    {
+        var panel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = WindowBack,
+            Margin = new Padding(0, 0, 0, 12)
+        };
+
+        var title = new Label
+        {
+            AutoSize = true,
+            Text = "PC Monitor Host",
+            Font = new Font("Segoe UI", 16F, FontStyle.Bold),
+            ForeColor = ForeText,
+            Location = new Point(4, 2)
+        };
+
+        var subtitle = new Label
+        {
+            AutoSize = true,
+            Text = "ESP32 telemetry bridge",
+            Font = new Font("Segoe UI", 9F),
+            ForeColor = SecondaryText,
+            Location = new Point(6, 34)
+        };
+
+        panel.Controls.Add(title);
+        panel.Controls.Add(subtitle);
+        return panel;
+    }
+
+    private Control BuildMainWorkspace()
+    {
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 0, 12)
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 360));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        var leftRail = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 0, 12, 0)
+        };
+        Control connection = BuildConnectionSection();
+        connection.Dock = DockStyle.Top;
+        connection.Height = 206;
+        leftRail.Controls.Add(connection);
+
+        var rightStack = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 3,
-            Padding = new Padding(16),
-            BackColor = WindowBack
+            RowCount = 2,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
         };
+        rightStack.RowStyles.Add(new RowStyle(SizeType.Absolute, 190));
+        rightStack.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 250));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        Control settings = BuildSettingsSection();
+        settings.Margin = new Padding(0, 0, 0, 12);
+        rightStack.Controls.Add(settings, 0, 0);
+        rightStack.Controls.Add(BuildContentArea(), 0, 1);
 
-        root.Controls.Add(BuildTopPanel(), 0, 0);
-        root.Controls.Add(BuildContentArea(), 0, 1);
-        root.Controls.Add(BuildStatusBar(), 0, 2);
-
-        // Toast notification overlay (positioned by itself relative to parent)
-        _toast.Parent = root;
-        Controls.Add(root);
+        layout.Controls.Add(leftRail, 0, 0);
+        layout.Controls.Add(rightStack, 1, 0);
+        return layout;
     }
 
     private Control BuildTopPanel()
@@ -453,19 +826,18 @@ internal sealed class MainForm : Form
 
     private Control BuildConnectionSection()
     {
-        var container = CreateSectionPanel(new Padding(18, 16, 18, 16));
+        var container = CreateSectionPanel(new Padding(18, 16, 18, 18));
 
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 2,
-            RowCount = 2,
+            ColumnCount = 1,
+            RowCount = 3,
             BackColor = Color.Transparent
         };
 
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var title = CreateSectionTitle(T("group.link"));
@@ -483,43 +855,54 @@ internal sealed class MainForm : Form
         titleStack.Controls.Add(title);
         titleStack.Controls.Add(subtitle);
 
-        var controlsRow = new FlowLayoutPanel
+        var fields = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = true,
-            AutoScroll = false,
+            ColumnCount = 2,
+            RowCount = 2,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 14, 0, 0),
+            Margin = new Padding(0, 8, 0, 0),
             Padding = new Padding(0)
         };
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        fields.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        fields.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
 
-        controlsRow.Controls.Add(CreateInputBlock(_portLabel, _portCombo, 128));
-        controlsRow.Controls.Add(CreateInputBlock(_baudLabel, _baudInput, 114));
-        controlsRow.Controls.Add(CreateInputBlock(_intervalLabel, _intervalInput, 104));
+        fields.Controls.Add(CreateSettingsField(_portLabel, _portCombo), 0, 0);
+        fields.Controls.Add(CreateSettingsField(_baudLabel, _baudInput), 1, 0);
+        fields.Controls.Add(CreateSettingsField(_intervalLabel, _intervalInput), 0, 1);
 
-        var buttonRow = new FlowLayoutPanel
+        var buttonGrid = new TableLayoutPanel
         {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
+            Dock = DockStyle.Top,
+            ColumnCount = 3,
+            RowCount = 1,
             BackColor = Color.Transparent,
-            Margin = new Padding(18, 8, 0, 0),
+            Margin = new Padding(0, 12, 0, 0),
             Padding = new Padding(0)
         };
+        buttonGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        buttonGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        buttonGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
 
-        StyleButton(_refreshPortsButton, false, 132, 36);
-        StyleButton(_connectButton, true, 118, 36);
-        StyleButton(_toggleLogButton, false, 96, 36);
+        StyleButton(_refreshPortsButton, false, 0, 34);
+        StyleButton(_connectButton, true, 0, 34);
+        StyleButton(_toggleLogButton, false, 0, 34);
+        _refreshPortsButton.Dock = DockStyle.Fill;
+        _connectButton.Dock = DockStyle.Fill;
+        _toggleLogButton.Dock = DockStyle.Fill;
+        _refreshPortsButton.Margin = new Padding(0, 0, 8, 0);
+        _connectButton.Margin = new Padding(0, 0, 8, 0);
+        _toggleLogButton.Margin = new Padding(0);
 
-        buttonRow.Controls.Add(_refreshPortsButton);
-        buttonRow.Controls.Add(_connectButton);
-        buttonRow.Controls.Add(_toggleLogButton);
-
-        controlsRow.Controls.Add(buttonRow);
+        buttonGrid.Controls.Add(_refreshPortsButton, 0, 0);
+        buttonGrid.Controls.Add(_connectButton, 1, 0);
+        buttonGrid.Controls.Add(_toggleLogButton, 2, 0);
 
         layout.Controls.Add(titleStack, 0, 0);
-        layout.SetColumnSpan(titleStack, 2);
-        layout.Controls.Add(controlsRow, 0, 1);
+        layout.Controls.Add(fields, 0, 1);
+        layout.Controls.Add(buttonGrid, 0, 2);
 
         container.Controls.Add(layout);
         return container;
@@ -533,12 +916,11 @@ internal sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 3,
             BackColor = Color.Transparent
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         var titleStack = new FlowLayoutPanel
@@ -559,32 +941,48 @@ internal sealed class MainForm : Form
             ColumnCount = 4,
             RowCount = 1,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 10, 0, 0)
+            Margin = new Padding(0, 6, 0, 0)
         };
-        comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+        for (int i = 0; i < 4; i++)
+        {
+            comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+        }
 
         comboGrid.Controls.Add(CreateSettingsField(_settingsLanguageLabel, _languageCombo), 0, 0);
         comboGrid.Controls.Add(CreateSettingsField(_settingsDefaultComLabel, _defaultPortCombo), 1, 0);
         comboGrid.Controls.Add(CreateSettingsField(_cpuTempPrefLabel, _cpuTempPrefCombo), 2, 0);
         comboGrid.Controls.Add(CreateSettingsField(_gpuTempPrefLabel, _gpuTempPrefCombo), 3, 0);
 
+        var lowerGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 5,
+            RowCount = 2,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 8, 0, 0),
+            Padding = new Padding(0)
+        };
+        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
+        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23f));
+        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
+        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
+        lowerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+        lowerGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        lowerGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
         var checksGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
-            RowCount = 2,
+            ColumnCount = 5,
+            RowCount = 1,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 4, 0, 0),
+            Margin = new Padding(0),
             Padding = new Padding(0)
         };
-        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26f));
-        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
-        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
-        checksGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
-        checksGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        for (int i = 0; i < 5; i++)
+        {
+            checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+        }
 
         StyleCheckBox(_startupCheck);
         StyleCheckBox(_monitorSleepCheck);
@@ -595,8 +993,8 @@ internal sealed class MainForm : Form
         checksGrid.Controls.Add(_startupCheck, 0, 0);
         checksGrid.Controls.Add(_monitorSleepCheck, 1, 0);
         checksGrid.Controls.Add(_autoReconnectCheck, 2, 0);
-        checksGrid.Controls.Add(_lowPowerCheck, 0, 1);
-        checksGrid.Controls.Add(_tempAlertCheck, 1, 1);
+        checksGrid.Controls.Add(_lowPowerCheck, 3, 0);
+        checksGrid.Controls.Add(_tempAlertCheck, 4, 0);
 
         var bottomGrid = new TableLayoutPanel
         {
@@ -608,34 +1006,153 @@ internal sealed class MainForm : Form
             Padding = new Padding(0)
         };
         bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
-        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22f));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23f));
         bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
         bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19f));
-        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 21f));
+        bottomGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
 
         var savePanel = new Panel
         {
             Dock = DockStyle.Fill,
             BackColor = Color.Transparent
         };
-        StyleButton(_saveSettingsButton, true, 132, 34);
+        StyleButton(_saveSettingsButton, true, 0, 34);
+        _saveSettingsButton.Dock = DockStyle.Top;
+        _saveSettingsButton.Margin = new Padding(0);
         savePanel.Controls.Add(_saveSettingsButton);
         savePanel.Resize += (_, _) =>
         {
-            _saveSettingsButton.Location = new Point(Math.Max(0, savePanel.ClientSize.Width - _saveSettingsButton.Width), 6);
+            _saveSettingsButton.Width = savePanel.ClientSize.Width;
+            _saveSettingsButton.Location = new Point(0, 6);
         };
         _saveSettingsButton.Location = new Point(0, 6);
 
-        bottomGrid.Controls.Add(CreateCompactInputBlock(_idleSecondsLabel, _idleSecondsInput, 90), 0, 0);
-        bottomGrid.Controls.Add(CreateCompactInputBlock(_lowPowerIntervalLabel, _lowPowerIntervalInput, 112), 1, 0);
-        bottomGrid.Controls.Add(CreateCompactInputBlock(_cpuAlertLabel, _cpuAlertInput, 90), 2, 0);
-        bottomGrid.Controls.Add(CreateCompactInputBlock(_gpuAlertLabel, _gpuAlertInput, 90), 3, 0);
+        bottomGrid.Controls.Add(CreateSettingsField(_idleSecondsLabel, _idleSecondsInput), 0, 0);
+        bottomGrid.Controls.Add(CreateSettingsField(_lowPowerIntervalLabel, _lowPowerIntervalInput), 1, 0);
+        bottomGrid.Controls.Add(CreateSettingsField(_cpuAlertLabel, _cpuAlertInput), 2, 0);
+        bottomGrid.Controls.Add(CreateSettingsField(_gpuAlertLabel, _gpuAlertInput), 3, 0);
         bottomGrid.Controls.Add(savePanel, 4, 0);
+
+        lowerGrid.Controls.Add(checksGrid, 0, 0);
+        lowerGrid.SetColumnSpan(checksGrid, 5);
+        lowerGrid.Controls.Add(bottomGrid, 0, 1);
+        lowerGrid.SetColumnSpan(bottomGrid, 5);
+
+        root.Controls.Add(titleStack, 0, 0);
+        root.Controls.Add(comboGrid, 0, 1);
+        root.Controls.Add(lowerGrid, 0, 2);
+
+        container.Controls.Add(root);
+        return container;
+    }
+
+    private Control BuildSettingsPage()
+    {
+        var container = CreateSectionPanel(new Padding(22, 18, 22, 20));
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            BackColor = Color.Transparent
+        };
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        var titleStack = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        titleStack.Controls.Add(CreateSectionTitle(T("group.settings")));
+        titleStack.Controls.Add(CreateSectionSubtitle(T("group.settings.sub")));
+
+        var comboGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 4,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 6, 0, 0)
+        };
+        for (int i = 0; i < 4; i++)
+        {
+            comboGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+        }
+        comboGrid.Controls.Add(CreateSettingsField(_settingsLanguageLabel, _languageCombo), 0, 0);
+        comboGrid.Controls.Add(CreateSettingsField(_settingsDefaultComLabel, _defaultPortCombo), 1, 0);
+        comboGrid.Controls.Add(CreateSettingsField(_cpuTempPrefLabel, _cpuTempPrefCombo), 2, 0);
+        comboGrid.Controls.Add(CreateSettingsField(_gpuTempPrefLabel, _gpuTempPrefCombo), 3, 0);
+
+        var checksGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 2,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 8, 0, 0)
+        };
+        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31f));
+        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
+        checksGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31f));
+        checksGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        checksGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+
+        StyleCheckBox(_startupCheck);
+        StyleCheckBox(_monitorSleepCheck);
+        StyleCheckBox(_autoReconnectCheck);
+        StyleCheckBox(_lowPowerCheck);
+        StyleCheckBox(_tempAlertCheck);
+        checksGrid.Controls.Add(_startupCheck, 0, 0);
+        checksGrid.Controls.Add(_monitorSleepCheck, 1, 0);
+        checksGrid.Controls.Add(_autoReconnectCheck, 2, 0);
+        checksGrid.Controls.Add(_lowPowerCheck, 0, 1);
+        checksGrid.Controls.Add(_tempAlertCheck, 1, 1);
+
+        var numericGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 4,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 4, 0, 0)
+        };
+        for (int i = 0; i < 4; i++)
+        {
+            numericGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+        }
+        numericGrid.Controls.Add(CreateSettingsField(_idleSecondsLabel, _idleSecondsInput), 0, 0);
+        numericGrid.Controls.Add(CreateSettingsField(_lowPowerIntervalLabel, _lowPowerIntervalInput), 1, 0);
+        numericGrid.Controls.Add(CreateSettingsField(_cpuAlertLabel, _cpuAlertInput), 2, 0);
+        numericGrid.Controls.Add(CreateSettingsField(_gpuAlertLabel, _gpuAlertInput), 3, 0);
+
+        var saveRow = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.Transparent
+        };
+        StyleButton(_saveSettingsButton, true, 180, 38);
+        _saveSettingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _saveSettingsButton.Margin = new Padding(0);
+        saveRow.Controls.Add(_saveSettingsButton);
+        saveRow.Resize += (_, _) =>
+        {
+            _saveSettingsButton.Location = new Point(Math.Max(0, saveRow.ClientSize.Width - _saveSettingsButton.Width), 10);
+        };
+        _saveSettingsButton.Location = new Point(0, 10);
 
         root.Controls.Add(titleStack, 0, 0);
         root.Controls.Add(comboGrid, 0, 1);
         root.Controls.Add(checksGrid, 0, 2);
-        root.Controls.Add(bottomGrid, 0, 3);
+        root.Controls.Add(numericGrid, 0, 3);
+        root.Controls.Add(saveRow, 0, 4);
 
         container.Controls.Add(root);
         return container;
@@ -950,6 +1467,7 @@ internal sealed class MainForm : Form
 
         string listed = ports.Count == 0 ? T("misc.none") : string.Join(", ", ports);
         Log(F("log.portsRefreshed", listed));
+        PostWebState();
     }
 
     private static void PopulatePortCombo(
@@ -1018,6 +1536,7 @@ internal sealed class MainForm : Form
             _lastAckUtc = DateTime.MinValue;
             _lastSendUtc = DateTime.MinValue;
             _connectedUtc = DateTime.UtcNow;
+            _connectionGeneration++;
             _sendHangLogged = false;
             UpdateAckLabel();
             _sendTimer.Start();
@@ -1036,21 +1555,423 @@ internal sealed class MainForm : Form
 
     private void ToggleLogPanel()
     {
-        _logPanelVisible = !_logPanelVisible;
+        _logTabButton.PerformClick();
+    }
 
-        if (_contentSplit is null)
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(e.WebMessageAsJson);
+            JsonElement message = document.RootElement.Clone();
+            if (InvokeRequired)
+            {
+                BeginInvoke(() => HandleWebMessage(message));
+            }
+            else
+            {
+                HandleWebMessage(message);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("Web UI message error: " + ex.Message);
+        }
+    }
+
+    private void HandleWebMessage(JsonElement message)
+    {
+        string type = GetString(message, "type") ?? string.Empty;
+        JsonElement data = message.TryGetProperty("data", out JsonElement payload)
+            ? payload
+            : default;
+
+        switch (type)
+        {
+            case "ready":
+            case "requestState":
+                PostWebState(includeLogs: true);
+                break;
+            case "refreshPorts":
+                RefreshPorts();
+                break;
+            case "connect":
+                ApplyWebConnectionPayload(data);
+                if (!_serialService.IsConnected)
+                {
+                    ToggleConnection();
+                }
+                break;
+            case "disconnect":
+                if (_serialService.IsConnected)
+                {
+                    ToggleConnection();
+                }
+                break;
+            case "saveSettings":
+                ApplyWebSettingsPayload(data);
+                SaveSettings(showMessage: false);
+                break;
+            case "testWake":
+                OnTestWakeClick();
+                break;
+            case "testOverload":
+                _sendOverloadAlert = true;
+                break;
+            case "testTempAlert":
+                _sendTempAlert = true;
+                break;
+            case "clearLog":
+                _logBox.Clear();
+                PostWebMessage("logs", new { lines = Array.Empty<string>() });
+                break;
+        }
+    }
+
+    private void ApplyWebConnectionPayload(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
         {
             return;
         }
 
-        _contentSplit.Panel2Collapsed = !_logPanelVisible;
-        _contentSplit.SplitterDistance = Math.Max(320, _contentSplit.Height - 228);
-        _toggleLogButton.BackColor = _logPanelVisible ? AccentColor : PanelBack;
-        _toggleLogButton.ForeColor = _logPanelVisible ? Color.FromArgb(8, 12, 18) : ForeText;
-        _toggleLogButton.FlatAppearance.BorderColor = _logPanelVisible ? AccentColor : InputBorder;
+        SetComboSelection(_portCombo, GetString(data, "port"), includeIfMissing: false);
+        SetNumericValue(_baudInput, GetInt(data, "baudRate", (int)_baudInput.Value));
+        SetNumericValue(_intervalInput, GetInt(data, "intervalMs", (int)_intervalInput.Value));
+        UpdateSendIntervalForIdle(force: true);
+        PostWebState();
     }
 
-    private async void SendSample()
+    private void ApplyWebSettingsPayload(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        if (Enum.TryParse(GetString(data, "language"), ignoreCase: true, out UiLanguage language))
+        {
+            _language = language;
+            ApplyLocalization();
+        }
+
+        SetComboSelection(_defaultPortCombo, GetString(data, "defaultComPort"), includeIfMissing: true);
+        SetCheck(_startupCheck, data, "startWithWindows");
+        SetCheck(_monitorSleepCheck, data, "sleepWhenMonitorsOff");
+        SetCheck(_autoReconnectCheck, data, "autoReconnect");
+        SetCheck(_lowPowerCheck, data, "lowPowerWhenIdle");
+        SetCheck(_tempAlertCheck, data, "tempAlertsEnabled");
+        SetNumericValue(_idleSecondsInput, GetInt(data, "idleSeconds", (int)_idleSecondsInput.Value));
+        SetNumericValue(_lowPowerIntervalInput, GetInt(data, "lowPowerIntervalMs", (int)_lowPowerIntervalInput.Value));
+        SetNumericValue(_cpuAlertInput, GetInt(data, "cpuTempAlertC", (int)_cpuAlertInput.Value));
+        SetNumericValue(_gpuAlertInput, GetInt(data, "gpuTempAlertC", (int)_gpuAlertInput.Value));
+
+        if (Enum.TryParse(GetString(data, "cpuTempPreference"), ignoreCase: true, out CpuTempPreference cpuPreference))
+        {
+            PopulateCpuTempCombo(cpuPreference);
+        }
+
+        if (Enum.TryParse(GetString(data, "gpuTempPreference"), ignoreCase: true, out GpuTempPreference gpuPreference))
+        {
+            PopulateGpuTempCombo(gpuPreference);
+        }
+    }
+
+    private static string? GetString(JsonElement element, string propertyName)
+    {
+        return element.ValueKind == JsonValueKind.Object &&
+               element.TryGetProperty(propertyName, out JsonElement value) &&
+               value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+    }
+
+    private static int GetInt(JsonElement element, string propertyName, int fallback)
+    {
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(propertyName, out JsonElement value))
+        {
+            return fallback;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetInt32(out int number) => number,
+            JsonValueKind.String when int.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int number) => number,
+            _ => fallback
+        };
+    }
+
+    private static bool? GetBool(JsonElement element, string propertyName)
+    {
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(propertyName, out JsonElement value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String when bool.TryParse(value.GetString(), out bool parsed) => parsed,
+            _ => null
+        };
+    }
+
+    private static void SetCheck(CheckBox checkBox, JsonElement data, string propertyName)
+    {
+        bool? value = GetBool(data, propertyName);
+        if (value.HasValue)
+        {
+            checkBox.Checked = value.Value;
+        }
+    }
+
+    private static void SetNumericValue(NumericUpDown input, int value)
+    {
+        input.Value = Math.Clamp(value, (int)input.Minimum, (int)input.Maximum);
+    }
+
+    private static void SetComboSelection(ComboBox combo, string? value, bool includeIfMissing)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        if (!combo.Items.Contains(value) && includeIfMissing)
+        {
+            combo.Items.Add(value);
+        }
+
+        if (combo.Items.Contains(value))
+        {
+            combo.SelectedItem = value;
+        }
+    }
+
+    private void PostWebState(bool includeLogs = false)
+    {
+        var payload = new
+        {
+            status = BuildWebStatusPayload(),
+            settings = BuildWebSettingsPayload(),
+            options = new
+            {
+                ports = GetComboStrings(_portCombo),
+                defaultPorts = GetComboStrings(_defaultPortCombo),
+                languages = GetLanguageOptions(),
+                cpuTempPreferences = GetCpuTempOptions(),
+                gpuTempPreferences = GetGpuTempOptions()
+            },
+            logs = includeLogs ? BuildLogLines() : null
+        };
+
+        PostWebMessage("state", payload);
+    }
+
+    private void PostWebStatus()
+    {
+        PostWebMessage("status", BuildWebStatusPayload());
+    }
+
+    private void PostWebTelemetry(HardwareSample sample)
+    {
+        using Process process = Process.GetCurrentProcess();
+        var payload = new
+        {
+            status = BuildWebStatusPayload(),
+            cpu = new
+            {
+                usage = sample.CpuUsagePercent,
+                usageText = FormatPercent(sample.CpuUsagePercent),
+                tempText = sample.CpuTempC < 0 ? T("status.na") : FormatTemp(sample.CpuTempC),
+                coreText = $"{sample.CpuPhysicalCores} / {sample.CpuLogicalThreads}"
+            },
+            gpu = new
+            {
+                usage = sample.GpuUsagePercent,
+                usageText = FormatPercent(sample.GpuUsagePercent),
+                tempText = sample.GpuTempC < 0 ? T("status.na") : FormatTemp(sample.GpuTempC),
+                vramText = sample.GpuMemoryUsedGb < 0
+                    ? T("status.na")
+                    : $"{FormatGb(sample.GpuMemoryUsedGb)} / {(sample.GpuMemoryTotalGb < 0 ? "?" : FormatGb(sample.GpuMemoryTotalGb))}"
+            },
+            memory = new
+            {
+                ramUsage = sample.RamUsagePercent,
+                ramUsageText = FormatPercent(sample.RamUsagePercent),
+                ramText = $"{FormatGb(sample.RamUsedGb)} / {FormatGb(sample.RamTotalGb)}",
+                virtualText = $"{FormatGb(sample.VirtualMemoryUsedGb)} / {FormatGb(sample.VirtualMemoryTotalGb)}"
+            },
+            power = new { text = sample.TotalPowerW < 0 ? T("status.na") : FormatW(sample.TotalPowerW) },
+            network = new { downText = FormatMBps(sample.NetDownloadMBps), upText = FormatMBps(sample.NetUploadMBps) },
+            app = new
+            {
+                workingSetText = $"{process.WorkingSet64 / 1024 / 1024} MB",
+                privateText = $"{process.PrivateMemorySize64 / 1024 / 1024} MB",
+                sampleText = $"{_lastSampleReadMs} ms"
+            },
+            disks = sample.DiskUsages.Select(d => new { label = d.Label, usage = d.UsagePercent }).ToArray(),
+        };
+
+        PostWebMessage("telemetry", payload);
+    }
+
+    private void PostWebDebug(HardwareSample sample, bool force = false)
+    {
+        DateTime now = DateTime.UtcNow;
+        if (!force && now - _lastWebDebugUpdateUtc < WebDebugUpdateInterval)
+        {
+            return;
+        }
+
+        _lastWebDebugUpdateUtc = now;
+        PostWebMessage("debug", new
+        {
+            debugText = BuildWebDebugText(sample),
+            packetText = string.IsNullOrEmpty(_lastPacketSent)
+                ? "-- no packet sent yet --"
+                : _lastPacketSent.Replace(";", ";\r\n  ")
+        });
+    }
+
+    private void PostWebMessage(string type, object data)
+    {
+        if (!_webReady || _webView?.CoreWebView2 is null || _isExiting)
+        {
+            return;
+        }
+
+        try
+        {
+            string json = JsonSerializer.Serialize(new { type, data }, WebJsonOptions);
+            _webView.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch
+        {
+        }
+    }
+
+    private object BuildWebStatusPayload()
+    {
+        return new
+        {
+            connected = _serialService.IsConnected,
+            text = _connectionLabel.Text,
+            shortText = _statusIndicator.Text,
+            selectedPort = _portCombo.SelectedItem as string ?? string.Empty,
+            baudRate = (int)_baudInput.Value,
+            intervalMs = (int)_intervalInput.Value,
+            lastSend = _lastSendLabel.Text,
+            lastAck = _lastAckLabel.Text,
+            sampleMs = _sampleMsLabel.Text,
+            isAdmin = IsRunningAsAdministrator()
+        };
+    }
+
+    private object BuildWebSettingsPayload()
+    {
+        return new
+        {
+            language = _language.ToString(),
+            defaultComPort = _defaultPortCombo.SelectedItem as string ?? _settings.DefaultComPort,
+            startWithWindows = _startupCheck.Checked,
+            sleepWhenMonitorsOff = _monitorSleepCheck.Checked,
+            autoReconnect = _autoReconnectCheck.Checked,
+            lowPowerWhenIdle = _lowPowerCheck.Checked,
+            tempAlertsEnabled = _tempAlertCheck.Checked,
+            idleSeconds = (int)_idleSecondsInput.Value,
+            lowPowerIntervalMs = (int)_lowPowerIntervalInput.Value,
+            cpuTempAlertC = (int)_cpuAlertInput.Value,
+            gpuTempAlertC = (int)_gpuAlertInput.Value,
+            cpuTempPreference = GetSelectedCpuTempPreference().ToString(),
+            gpuTempPreference = GetSelectedGpuTempPreference().ToString()
+        };
+    }
+
+    private static string[] GetComboStrings(ComboBox combo)
+    {
+        return combo.Items
+            .Cast<object>()
+            .Select(item => item.ToString() ?? string.Empty)
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .ToArray();
+    }
+
+    private object[] GetLanguageOptions()
+    {
+        return _languageCombo.Items.Cast<object>()
+            .OfType<LanguageOption>()
+            .Select(option => new { value = option.Language.ToString(), label = option.Label })
+            .Cast<object>()
+            .ToArray();
+    }
+
+    private object[] GetCpuTempOptions()
+    {
+        return _cpuTempPrefCombo.Items.Cast<object>()
+            .OfType<CpuTempOption>()
+            .Select(option => new { value = option.Preference.ToString(), label = option.Label })
+            .Cast<object>()
+            .ToArray();
+    }
+
+    private object[] GetGpuTempOptions()
+    {
+        return _gpuTempPrefCombo.Items.Cast<object>()
+            .OfType<GpuTempOption>()
+            .Select(option => new { value = option.Preference.ToString(), label = option.Label })
+            .Cast<object>()
+            .ToArray();
+    }
+
+    private string[] BuildLogLines()
+    {
+        return _logBox.Text
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .TakeLast(220)
+            .ToArray();
+    }
+
+    private string BuildWebDebugText(HardwareSample sample)
+    {
+        DateTime now = DateTime.UtcNow;
+        if (string.IsNullOrEmpty(_cachedGpuSensorDump) || now - _lastGpuDumpUtc >= DebugGpuDumpInterval)
+        {
+            _cachedGpuSensorDump = MonitorService.GetGpuSensorDump() + MonitorService.GetGpu3dPdhDebugLine() + Environment.NewLine;
+            _lastGpuDumpUtc = now;
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"CPU        {FormatPercent(sample.CpuUsagePercent),8}   {FormatTemp(sample.CpuTempC),8}");
+        sb.AppendLine($"Jadra      {sample.CpuPhysicalCores,8} / {sample.CpuLogicalThreads}");
+        sb.AppendLine($"GPU        {FormatPercent(sample.GpuUsagePercent),8}   {FormatTemp(sample.GpuTempC),8}");
+        sb.AppendLine($"VRAM       {FormatGb(sample.GpuMemoryUsedGb),8} / {FormatGb(sample.GpuMemoryTotalGb)}");
+        sb.AppendLine($"RAM        {FormatGb(sample.RamUsedGb),8} / {FormatGb(sample.RamTotalGb)}");
+        sb.AppendLine($"Pagefile   {FormatGb(sample.VirtualMemoryUsedGb),8} / {FormatGb(sample.VirtualMemoryTotalGb)}");
+        sb.AppendLine($"Power      {(sample.TotalPowerW < 0 ? T("status.na") : FormatW(sample.TotalPowerW)),8}");
+        sb.AppendLine($"Sit        {FormatMBps(sample.NetDownloadMBps),8} down / {FormatMBps(sample.NetUploadMBps)} up");
+        sb.AppendLine();
+        sb.AppendLine("DISKY");
+        if (sample.DiskUsages.Count == 0)
+        {
+            sb.AppendLine("  " + T("dbg.noDisks"));
+        }
+        else
+        {
+            foreach (DiskUsageSample disk in sample.DiskUsages)
+            {
+                sb.AppendLine($"  {disk.Label,-8} {disk.UsagePercent,5:0.0}%");
+            }
+        }
+        sb.AppendLine();
+        sb.AppendLine(_cachedGpuSensorDump.TrimEnd());
+        return sb.ToString();
+    }
+
+    private async void RefreshSampleIfDue()
     {
         if (!_serialService.IsConnected || _sendInProgress)
         {
@@ -1063,38 +1984,43 @@ internal sealed class MainForm : Form
             return;
         }
 
+        DateTime now = DateTime.UtcNow;
+        TimeSpan pollInterval = GetSensorPollInterval();
+        if (_latestSample is not null && now - _lastSampleReadUtc < pollInterval)
+        {
+            return;
+        }
+
         _sendInProgress = true;
-        _sendStartedUtc = DateTime.UtcNow;
+        _sendStartedUtc = now;
+        bool hadCachedSample = _latestSample is not null;
+        long generation = _connectionGeneration;
         try
         {
             var sw = Stopwatch.StartNew();
-            HardwareSample rawSample = await Task.Run(_monitorService.ReadSample);
+            Task<HardwareSample> readTask = Task.Run(() => MonitorService.ReadSample());
+            _sampleReadTask = readTask;
+            HardwareSample rawSample = await readTask;
             sw.Stop();
-            if (!_serialService.IsConnected || _isExiting)
+            if (_isExiting ||
+                generation != _connectionGeneration ||
+                !_serialService.IsConnected)
             {
                 return;
             }
 
             HardwareSample sample = _smoother.Apply(rawSample);
-            bool displaySleepRequested = _settings.SleepWhenMonitorsOff && _displayState == DisplayState.Off;
-            if (_pendingForceSleep) { displaySleepRequested = true; _pendingForceSleep = false; }
-            else if (_pendingForceWake) { displaySleepRequested = false; _pendingForceWake = false; }
-
-            bool overloadAlert = _sendOverloadAlert;
-            _sendOverloadAlert = false;
-            bool tempAlert = _sendTempAlert;
-            _sendTempAlert = false;
-
-            string packet = SerialPacketFormatter.BuildDataPacket(sample, displaySleepRequested, overloadAlert, tempAlert);
-            _lastPacketSent = packet;
-
-            _serialService.SendLine(packet);
-            _lastSendUtc = DateTime.UtcNow;
+            _latestSample = sample;
+            _lastSampleReadUtc = DateTime.UtcNow;
+            _lastSampleReadMs = sw.ElapsedMilliseconds;
             _sendHangLogged = false;
-            _lastSendLabel.Text = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-            _sampleMsLabel.Text = $"{sw.ElapsedMilliseconds} ms";
-            UpdateDashboard(sample);
+            _sampleMsLabel.Text = $"{_lastSampleReadMs} ms";
             CheckTempAlerts(sample);
+
+            if (_serialService.IsConnected && !hadCachedSample)
+            {
+                SendLatestSample();
+            }
         }
         catch (Exception ex)
         {
@@ -1105,7 +2031,61 @@ internal sealed class MainForm : Form
         }
         finally
         {
+            _sampleReadTask = null;
             _sendInProgress = false;
+        }
+    }
+
+    private TimeSpan GetSensorPollInterval()
+    {
+        if (_settings.LowPowerWhenIdle && UserIdleDetector.IsIdleForSeconds(_settings.IdleSeconds))
+        {
+            return IdleSensorPollInterval;
+        }
+
+        return SensorPollInterval;
+    }
+
+    private void SendLatestSample()
+    {
+        if (!_serialService.IsConnected || _isExiting || _latestSample is null)
+        {
+            return;
+        }
+
+        if (_connectedUtc != DateTime.MinValue &&
+            DateTime.UtcNow - _connectedUtc < SerialWarmupDelay)
+        {
+            return;
+        }
+
+        try
+        {
+            bool displaySleepRequested = _settings.SleepWhenMonitorsOff && _displayState == DisplayState.Off;
+            if (_pendingForceSleep) { displaySleepRequested = true; _pendingForceSleep = false; }
+            else if (_pendingForceWake) { displaySleepRequested = false; _pendingForceWake = false; }
+
+            bool overloadAlert = _sendOverloadAlert;
+            _sendOverloadAlert = false;
+            bool tempAlert = _sendTempAlert;
+            _sendTempAlert = false;
+
+            string packet = SerialPacketFormatter.BuildDataPacket(_latestSample, displaySleepRequested, overloadAlert, tempAlert);
+            _lastPacketSent = packet;
+
+            _serialService.SendLine(packet);
+            _lastSendUtc = DateTime.UtcNow;
+            _lastSendLabel.Text = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            UpdateDashboard(_latestSample);
+            PostWebTelemetry(_latestSample);
+            PostWebDebug(_latestSample);
+        }
+        catch (Exception ex)
+        {
+            if (!_isExiting)
+            {
+                Disconnect(F("log.runtimeError", ex.Message));
+            }
         }
     }
 
@@ -1113,6 +2093,11 @@ internal sealed class MainForm : Form
 
     private void UpdateDashboard(HardwareSample sample)
     {
+        if (!ReferenceEquals(_activeWorkspaceButton, _debugTabButton))
+        {
+            return;
+        }
+
         DateTime now = DateTime.UtcNow;
         if (now - _lastDebugUiUpdateUtc < DebugUiUpdateInterval)
         {
@@ -1135,8 +2120,12 @@ internal sealed class MainForm : Form
         sb.AppendLine($"  {T("dbg.vramPct"),-10} {FormatPercent(sample.GpuMemoryUsagePercent),8}");
         sb.AppendLine();
         sb.AppendLine($"── {T("dbg.gpuRaw")} ─────────────");
-        sb.Append(_monitorService.GetGpuSensorDump());
-        sb.AppendLine(_monitorService.GetGpu3dPdhDebugLine());
+        if (string.IsNullOrEmpty(_cachedGpuSensorDump) || now - _lastGpuDumpUtc >= DebugGpuDumpInterval)
+        {
+            _cachedGpuSensorDump = MonitorService.GetGpuSensorDump() + MonitorService.GetGpu3dPdhDebugLine() + Environment.NewLine;
+            _lastGpuDumpUtc = now;
+        }
+        sb.Append(_cachedGpuSensorDump);
         sb.AppendLine();
         sb.AppendLine($"── {T("dbg.memory")} ──────────────────────");
         sb.AppendLine($"  {T("dbg.ramUsed"),-10} {FormatGb(sample.RamUsedGb),8}  / {FormatGb(sample.RamTotalGb)}");
@@ -1144,6 +2133,14 @@ internal sealed class MainForm : Form
         sb.AppendLine($"  {T("dbg.virtual"),-10} {FormatGb(sample.VirtualMemoryUsedGb),8}  / {FormatGb(sample.VirtualMemoryTotalGb)}");
         sb.AppendLine($"  {T("dbg.virtualPct"),-10} {FormatPercent(sample.VirtualMemoryUsagePercent),8}");
         sb.AppendLine();
+        using (Process process = Process.GetCurrentProcess())
+        {
+            sb.AppendLine("── APP ─────────────────────────");
+            sb.AppendLine($"  Sample       {_lastSampleReadMs,6} ms");
+            sb.AppendLine($"  RAM WS       {process.WorkingSet64 / 1024 / 1024,6} MB");
+            sb.AppendLine($"  RAM private  {process.PrivateMemorySize64 / 1024 / 1024,6} MB");
+            sb.AppendLine();
+        }
         sb.AppendLine($"── {T("dbg.power")} ───────────────────────");
         sb.AppendLine($"  {T("dbg.total"),-10} {(sample.TotalPowerW < 0 ? T("status.na") : FormatW(sample.TotalPowerW)),8}");
         sb.AppendLine();
@@ -1239,7 +2236,8 @@ internal sealed class MainForm : Form
 
         UpdateSendIntervalForIdle(force: false);
         CheckAckTimeout();
-        SendSample();
+        RefreshSampleIfDue();
+        SendLatestSample();
     }
 
     private void UpdateSendIntervalForIdle(bool force)
@@ -1269,17 +2267,29 @@ internal sealed class MainForm : Form
             return;
         }
 
-        if (!IsHandleCreated)
+        if (_isExiting || IsDisposed || !IsHandleCreated)
         {
             return;
         }
 
-        BeginInvoke(() =>
+        try
         {
-            _ackSeen = true;
-            _lastAckUtc = DateTime.UtcNow;
-            UpdateAckLabel();
-        });
+            BeginInvoke(() =>
+            {
+                if (_isExiting || IsDisposed)
+                {
+                    return;
+                }
+
+                _ackSeen = true;
+                _lastAckUtc = DateTime.UtcNow;
+                UpdateAckLabel();
+            });
+        }
+        catch (InvalidOperationException)
+        {
+            // The form handle was destroyed between the guard and BeginInvoke.
+        }
     }
 
     private void UpdateAckLabel()
@@ -1287,6 +2297,7 @@ internal sealed class MainForm : Form
         _lastAckLabel.Text = _ackSeen
             ? DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)
             : T("status.never");
+        PostWebStatus();
     }
 
     private void CheckAckTimeout()
@@ -1358,7 +2369,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void SaveSettings()
+    private void SaveSettings(bool showMessage = true)
     {
         _settings.Language = _language;
         _settings.StartWithWindows = _startupCheck.Checked;
@@ -1384,7 +2395,7 @@ internal sealed class MainForm : Form
         }
 
         AppSettingsStore.Save(_settings);
-        _monitorService.SetTempPreferences(_settings.CpuTempPreference, _settings.GpuTempPreference);
+        _monitorService?.SetTempPreferences(_settings.CpuTempPreference, _settings.GpuTempPreference);
         UpdateSendIntervalForIdle(force: true);
         if (!_settings.AutoReconnect)
         {
@@ -1399,7 +2410,11 @@ internal sealed class MainForm : Form
         }
 
         Log(T("log.settingsSaved"));
-        MessageBox.Show(this, T("msg.settingsSaved"), T("msg.settingsTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+        PostWebState();
+        if (showMessage)
+        {
+            MessageBox.Show(this, T("msg.settingsSaved"), T("msg.settingsTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
     }
 
     private void OnLanguageSelectionChanged()
@@ -1456,6 +2471,9 @@ internal sealed class MainForm : Form
         _testWakeButton.Text = T("dbg.testWake");
         _testOverloadButton.Text = T("dbg.testOverload");
         _testTempAlertButton.Text = T("dbg.testTempAlert");
+        _debugTabButton.Text = T("group.debug");
+        _settingsTabButton.Text = T("group.settings");
+        _logTabButton.Text = "LOG";
 
         if (!_serialService.IsConnected)
         {
@@ -1632,6 +2650,7 @@ internal sealed class MainForm : Form
         _statusIndicator.Text = T("status.connectedShort");
         _sampleMsLabel.Text = T("status.na");
         _lastAckLabel.Text = T("status.never");
+        PostWebStatus();
     }
 
     private void SetDisconnectedStatus()
@@ -1648,6 +2667,7 @@ internal sealed class MainForm : Form
             _lastAckLabel.Text = T("status.never");
             _sampleMsLabel.Text = T("status.na");
         }
+        PostWebStatus();
     }
 
     private void Disconnect(string reason, bool allowAutoReconnect = true)
@@ -1659,7 +2679,12 @@ internal sealed class MainForm : Form
         _lastAckUtc = DateTime.MinValue;
         _lastSendUtc = DateTime.MinValue;
         _connectedUtc = DateTime.MinValue;
+        _connectionGeneration++;
         _sendHangLogged = false;
+        _latestSample = null;
+        _lastSampleReadUtc = DateTime.MinValue;
+        _lastSampleReadMs = 0;
+        _lastWebDebugUpdateUtc = DateTime.MinValue;
 
         SetDisconnectedStatus();
         Log(reason);
@@ -1680,6 +2705,34 @@ internal sealed class MainForm : Form
     {
         string line = $"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}";
         _logBox.AppendText(line);
+        PostWebMessage("log", new { line = line.TrimEnd() });
+
+        if (_logBox.TextLength > MaxLogCharacters)
+        {
+            TrimLogBox();
+            PostWebMessage("logs", new { lines = BuildLogLines() });
+        }
+    }
+
+    private void TrimLogBox()
+    {
+        int removeLength = Math.Max(0, _logBox.TextLength - LogTrimTargetCharacters);
+        if (removeLength <= 0)
+        {
+            return;
+        }
+
+        string text = _logBox.Text;
+        int newlineIndex = text.IndexOf('\n', Math.Min(removeLength, text.Length - 1));
+        if (newlineIndex >= 0)
+        {
+            removeLength = Math.Min(text.Length, newlineIndex + 1);
+        }
+
+        _logBox.Select(0, removeLength);
+        _logBox.SelectedText = string.Empty;
+        _logBox.SelectionStart = _logBox.TextLength;
+        _logBox.ScrollToCaret();
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
@@ -1691,16 +2744,51 @@ internal sealed class MainForm : Form
         _reconnectTimer.Dispose();
         UnregisterDisplayPowerNotification();
         _serialService.Dispose();
-        _monitorService.Dispose();
+        DisposeMonitorWhenSampleReadCompletes();
 
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _trayMenu.Dispose();
+        if (_webView?.CoreWebView2 is not null)
+        {
+            _webView.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+            _webView.CoreWebView2.NavigationCompleted -= OnWebNavigationCompleted;
+        }
+        _webView?.Dispose();
 
         if (_ownsAppIcon)
         {
             _appIcon.Dispose();
         }
+    }
+
+    private void DisposeMonitorWhenSampleReadCompletes()
+    {
+        HardwareMonitorService? monitor;
+        lock (_monitorLock)
+        {
+            monitor = _monitorService;
+            _monitorService = null;
+        }
+
+        if (monitor is null)
+        {
+            return;
+        }
+
+        Task<HardwareSample>? readTask = _sampleReadTask;
+        if (readTask is null || readTask.IsCompleted)
+        {
+            monitor.Dispose();
+            return;
+        }
+
+        _ = readTask.ContinueWith(
+            static (_, state) => ((HardwareMonitorService)state!).Dispose(),
+            monitor,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private void ApplyDarkTheme()
@@ -1883,7 +2971,11 @@ internal sealed class MainForm : Form
 
     private static void StyleButton(Button button, bool primary, int width, int height)
     {
-        button.Width = width;
+        if (width > 0)
+        {
+            button.Width = width;
+        }
+
         button.Height = height;
         button.Margin = new Padding(0, 0, 10, 0);
         button.FlatStyle = FlatStyle.Flat;

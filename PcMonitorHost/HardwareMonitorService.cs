@@ -35,7 +35,6 @@ internal sealed class HardwareMonitorService : IDisposable
     private DateTime _lastDiskSnapshotUtc = DateTime.MinValue;
     private IReadOnlyList<DiskUsageSample> _cachedDiskUsages = Array.Empty<DiskUsageSample>();
     private Task<IReadOnlyList<DiskUsageSample>>? _diskQueryTask;
-    private DateTime _diskQueryStartedUtc = DateTime.MinValue;
     private DateTime _lastPageFileSnapshotUtc = DateTime.MinValue;
     private (float UsedGb, float TotalGb, float UsagePercent) _cachedPageFileUsage = (float.NaN, float.NaN, float.NaN);
     private bool _disposed;
@@ -45,7 +44,8 @@ internal sealed class HardwareMonitorService : IDisposable
     private int _fallbackLogicalThreads;
 
     private const double BytesPerGiB = 1024d * 1024d * 1024d;
-    private static readonly TimeSpan DiskSnapshotInterval = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DiskSnapshotInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DiskQueryTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan PageFileSnapshotInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan Gpu3dCounterRefreshInterval = TimeSpan.FromSeconds(15);
 
@@ -1635,7 +1635,6 @@ internal sealed class HardwareMonitorService : IDisposable
 
         _lastDiskSnapshotUtc = now;
         _diskQueryTask = Task.Run(QueryDiskUsages);
-        _diskQueryStartedUtc = now;
         return _cachedDiskUsages;
     }
 
@@ -1649,6 +1648,7 @@ internal sealed class HardwareMonitorService : IDisposable
         {
             using var searcher = new ManagementObjectSearcher(
                 "SELECT Name, PercentDiskTime FROM Win32_PerfFormattedData_PerfDisk_LogicalDisk WHERE Name <> '_Total'");
+            searcher.Options.Timeout = DiskQueryTimeout;
             using ManagementObjectCollection results = searcher.Get();
 
             foreach (ManagementObject item in results)

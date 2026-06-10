@@ -6,3 +6,7 @@ obj/
 *.tmp
 *.pdb
 *.sys
+*.WebView2/
+PcMonitorHost_EXE_HTML*/
+PcMonitorHost_EXE_Optimized*/
+ui-html-*.png

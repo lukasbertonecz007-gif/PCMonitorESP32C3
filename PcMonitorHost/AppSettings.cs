@@ -36,7 +36,7 @@ internal sealed class AppSettings
     public bool AutoReconnect { get; set; } = true;
     public bool LowPowerWhenIdle { get; set; }
     public int IdleSeconds { get; set; } = 60;
-    public int LowPowerIntervalMs { get; set; } = 250;
+    public int LowPowerIntervalMs { get; set; } = 1000;
     public GpuTempPreference GpuTempPreference { get; set; } = GpuTempPreference.Auto;
     public CpuTempPreference CpuTempPreference { get; set; } = CpuTempPreference.Auto;
     public bool TempAlertsEnabled { get; set; } = true;

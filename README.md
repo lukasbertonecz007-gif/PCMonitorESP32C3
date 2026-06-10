@@ -19,13 +19,19 @@ Projekt ma 2 casti:
 - debug tlacitka `Test probuzeni` a `Test alert`
 - overload alert pri vysokem CPU + GPU load
 
-## 1.1) Aktualni zmeny (duben 2026)
+## 1.1) Aktualni zmeny (cerven 2026, v1.3.0)
 
 - ESP32 dashboard:
   - VRAM je ve 4. radku metrik (CPU/GPU/RAM/VRAM)
   - format VRAM na displeji: `X.X/X.XG`
   - panel `TOTAL POWER` zobrazuje jen velkou centralni hodnotu ve W (bez `PC DRAW` a bez listy)
 - Host aplikace:
+  - nove prehledne HTML UI bez zmeny serialoveho protokolu
+  - rychlejsi start diky odlozenemu spusteni LibreHardwareMonitor
+  - oddelene cteni senzoru od odesilani paketu a nizsi zatez WMI
+  - omezeny log a debug prenosy, aby pamet pri dlouhem behu nerostla
+  - bezpecne ukonceni pri probihajicim cteni senzoru a ochrana proti starym datum po reconnectu
+  - WMI dotazy na disky maji timeout
   - opraveno cteni NVIDIA VRAM senzoru z LibreHardwareMonitor (`SmallData` v MB -> GB)
   - pridan fallback scan podle presnych nazvu senzoru `GPU Memory Total/Used/Free`
   - opraven debug panel, aby pri refreshi neskakal scroll nahoru
