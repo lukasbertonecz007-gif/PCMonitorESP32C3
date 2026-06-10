@@ -25,6 +25,8 @@ internal sealed class SerialService : IDisposable
 
         _port = new SerialPort(portName, baudRate)
         {
+            DtrEnable = false,
+            RtsEnable = false,
             NewLine = "\n",
             ReadTimeout = 300,
             WriteTimeout = 300
@@ -98,7 +100,7 @@ internal sealed class SerialService : IDisposable
             _rxBuffer.Append(chunk);
             while (true)
             {
-                int newlineIndex = _rxBuffer.ToString().IndexOf('\n');
+                int newlineIndex = IndexOfNewLine(_rxBuffer);
                 if (newlineIndex < 0)
                 {
                     break;
@@ -117,6 +119,19 @@ internal sealed class SerialService : IDisposable
                 _rxBuffer.Clear();
             }
         }
+    }
+
+    private static int IndexOfNewLine(StringBuilder buffer)
+    {
+        for (int i = 0; i < buffer.Length; i++)
+        {
+            if (buffer[i] == '\n')
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     public void Dispose()

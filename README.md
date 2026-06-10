@@ -1,35 +1,54 @@
-# PC Monitor (ESP32-C3 + ILI9341 + LibreHardwareMonitor)
+﻿# PC Monitor (ESP32-C3 + ILI9341 + LibreHardwareMonitor)
 
-Projekt má 2 části:
+Projekt ma 2 casti:
 
-- `PcMonitorHost/`: Windows aplikace (WinForms), čte telemetrii a posílá ji přes COM do ESP32.
-- `Pc monitor.ino`: firmware pro ESP32-C3, přijímá packet `DATA;...` a kreslí dashboard na ILI9341.
+- `PcMonitorHost/`: Windows aplikace (WinForms), cte telemetrii a posila ji pres COM do ESP32.
+- `Pc monitor.ino`: firmware pro ESP32-C3, prijima packet `DATA;...` a kresli dashboard na ILI9341.
 
-## 1) Co to umí
+## 1) Co to umi
 
 - CPU load + CPU teplota
 - GPU load + GPU teplota
+- VRAM: usage (%) + used/total (GB)
 - RAM usage
-- síť `download/upload`
-- využití disku
-- odhad spotřeby PC
-- sleep displeje při vypnutém monitoru
-- tray režim, nastavení jazyka, startup s Windows
-- debug tlačítka `Test probuzení` a `Test alert`
-- overload alert při vysokém CPU + GPU load
+- sit `download/upload`
+- vyuziti disku
+- odhad spotreby PC
+- sleep displeje pri vypnutem monitoru
+- tray rezim, nastaveni jazyka, startup s Windows
+- debug tlacitka `Test probuzeni` a `Test alert`
+- overload alert pri vysokem CPU + GPU load
+
+## 1.1) Aktualni zmeny (cerven 2026, v1.3.0)
+
+- ESP32 dashboard:
+  - VRAM je ve 4. radku metrik (CPU/GPU/RAM/VRAM)
+  - format VRAM na displeji: `X.X/X.XG`
+  - panel `TOTAL POWER` zobrazuje jen velkou centralni hodnotu ve W (bez `PC DRAW` a bez listy)
+- Host aplikace:
+  - nove prehledne HTML UI bez zmeny serialoveho protokolu
+  - rychlejsi start diky odlozenemu spusteni LibreHardwareMonitor
+  - oddelene cteni senzoru od odesilani paketu a nizsi zatez WMI
+  - omezeny log a debug prenosy, aby pamet pri dlouhem behu nerostla
+  - bezpecne ukonceni pri probihajicim cteni senzoru a ochrana proti starym datum po reconnectu
+  - WMI dotazy na disky maji timeout
+  - opraveno cteni NVIDIA VRAM senzoru z LibreHardwareMonitor (`SmallData` v MB -> GB)
+  - pridan fallback scan podle presnych nazvu senzoru `GPU Memory Total/Used/Free`
+  - opraven debug panel, aby pri refreshi neskakal scroll nahoru
+  - EXE ma nastavenu ikonu z `PcMonitorHost/fan.ico`
 
 ## 2) Host aplikace (Windows)
 
-### Požadavky
+### Pozadavky
 
 - Windows
-- .NET 8 SDK nebo hotový EXE build
-- pro přesnější teploty je vhodné spouštět aplikaci jako Administrator
+- .NET 8 SDK nebo hotovy EXE build
+- aplikace se spousti jako Administrator, aby LibreHardwareMonitor videl teplotni senzory
 
-### Spuštění ze zdrojáku
+### Spusteni ze zdrojaku
 
 ```powershell
-dotnet run --project PcMonitorHost
+dotnet run --project PcMonitorHost/PcMonitorHost.csproj
 ```
 
 ### Build EXE
@@ -38,54 +57,55 @@ dotnet run --project PcMonitorHost
 dotnet publish "PcMonitorHost\\PcMonitorHost.csproj" -c Release -r win-x64 -p:PublishSingleFile=true -p:SelfContained=true -o ".\\PcMonitorHost_EXE"
 ```
 
-Výsledný soubor:
+Vysledny soubor:
 
 - `PcMonitorHost_EXE\\PcMonitorHost.exe`
 
-### Co spouští aplikaci
+### Co spousti aplikaci
 
 Entry point je:
 
 - `PcMonitorHost/Program.cs`
 
-Hlavní okno:
+Hlavni okno:
 
 - `PcMonitorHost/MainForm.cs`
 
-### Použití
+### Pouziti
 
 1. Vyber COM port ESP32.
-2. Nech baud `115200`, pokud jsi ho neměnil i ve firmware.
-3. Klikni `Připojit`.
-4. V nastavení můžeš zapnout:
-   - start s Windows
-   - výchozí COM
+2. Nech baud `115200`, pokud jsi ho nemenil i ve firmware.
+3. Klikni `Pripojit`.
+4. V nastaveni muzes zapnout:
+   - start s Windows (pres naplanovanou ulohu s nejvyssimi opravnenimi)
+   - vychozi COM
    - jazyk
-   - sleep ESP displeje při vypnutém monitoru
+   - sleep ESP displeje pri vypnutem monitoru
    - auto reconnect
-   - low power při neaktivitě
+   - low power pri neaktivite
 
-### Debug tlačítka
+### Debug tlacitka
 
-- `Test probuzení`: nasimuluje sleep/wake cyklus displeje
-- `Test alert`: pošle jednorazový trigger overload alertu do ESP
+- `Test probuzeni`: nasimuluje sleep/wake cyklus displeje
+- `Test alert`: posle jednorazovy trigger overload alertu do ESP
 
 ## 3) ESP32-C3 firmware
 
-### Požadavky (Arduino IDE / arduino-cli)
+### Pozadavky (Arduino IDE / arduino-cli)
 
 - board package: `ESP32 by Espressif`
-- board: `esp32:esp32:nologo_esp32c3_super_mini`
+- board: `ESP32C3 Dev Module` / `esp32:esp32:esp32c3`
+- dulezite: `USB CDC On Boot = Enabled`
 - knihovna:
   - `LovyanGFX`
 
-Poznámka:
+Poznamka:
 
-- staré instrukce s `Adafruit_GFX` a `Adafruit_ILI9341` už pro tenhle firmware neplatí
+- stare instrukce s `Adafruit_GFX` a `Adafruit_ILI9341` uz pro tenhle firmware neplati
 
-### Zapojení ILI9341 -> ESP32-C3 Super Mini
+### Zapojeni ILI9341 -> ESP32-C3 Super Mini
 
-Aktuální mapování odpovídá `Pc monitor.ino`.
+Aktualni mapovani odpovida `Pc monitor.ino`.
 
 | ILI9341 pin | ESP32-C3 Super Mini pin |
 | --- | --- |
@@ -101,7 +121,7 @@ Aktuální mapování odpovídá `Pc monitor.ino`.
 
 Poznamky:
 
-- `LED / BL` je ted rizeny z `GPIO10`, takze pri sleep se umi fyzicky zhasnout podsvit.
+- `LED / BL` je rizeny z `GPIO10`, takze pri sleep se umi fyzicky zhasnout podsvit.
 - Pokud si nejsi jisty modulem, dej mezi `GPIO10` a `LED/BL` odpor `100-220 ohm`.
 - Pokud modul nema `SDO/MISO`, muze zustat odpojeny.
 - Touch piny (`T_CS`, `T_CLK`, `T_DIN`, `T_DO`, `T_IRQ`) se nepouzivaji.
@@ -111,15 +131,16 @@ Poznamky:
 Arduino IDE:
 
 1. Otevri `Pc monitor.ino`
-2. Vyber board `NoLogo ESP32C3 Super Mini`
-3. Vyber spravny COM port
-4. Nahraj sketch
+2. Vyber board `ESP32C3 Dev Module`
+3. Nastav `USB CDC On Boot` na `Enabled`
+4. Vyber spravny COM port
+5. Nahraj sketch
 
 arduino-cli:
 
 ```powershell
-arduino-cli compile --fqbn "esp32:esp32:nologo_esp32c3_super_mini" "c:\Users\Lukasbertone\Documents\Pc monitor"
-arduino-cli upload -p COM6 --fqbn "esp32:esp32:nologo_esp32c3_super_mini" "c:\Users\Lukasbertone\Documents\Pc monitor"
+arduino-cli compile --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc "c:\\Users\\Lukasbertone\\Documents\\Pc monitor\\Pc monitor.ino"
+arduino-cli upload --fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc --port COM6 "c:\\Users\\Lukasbertone\\Documents\\Pc monitor\\Pc monitor.ino"
 ```
 
 ## 4) Serial packet format
@@ -127,7 +148,7 @@ arduino-cli upload -p COM6 --fqbn "esp32:esp32:nologo_esp32c3_super_mini" "c:\Us
 Host posila radky ve formatu:
 
 ```text
-DATA;cpu=24.7;ct=57.3;co=8;th=16;tl=10,7,12,9,35,42,28,19;rp=46.2;ru=7.4;rt=31.9;gu=31.8;gt=62.1;nd=12.8;nu=2.4;ds=C:61,D:24;pw=262.3;id=0;oa=0;crc=ABCD
+DATA;cpu=24.7;ct=57.3;co=8;th=16;tl=10,7,12,9,35,42,28,19;rp=46.2;ru=7.4;rt=31.9;gu=31.8;gt=62.1;vp=18.2;vu=2.1;vt=11.0;nd=12.8;nu=2.4;ds=C:61,D:24;pw=262.3;id=0;oa=0;ta=0;crc=ABCD
 ```
 
 Klice:
@@ -142,12 +163,16 @@ Klice:
 - `rt` celkova RAM v GB
 - `gu` GPU load v procentech
 - `gt` GPU teplota v C
+- `vp` VRAM usage v procentech
+- `vu` VRAM used v GB
+- `vt` VRAM total v GB
 - `nd` sit download v MB/s
 - `nu` sit upload v MB/s
 - `ds` usage disku, napr. `C:61,D:24`
 - `pw` odhad celkove spotreby ve W
 - `id` sleep request pro displej (`1` = sleep, `0` = bezet)
 - `oa` debug overload alert trigger (`1` = jednorazove spustit alert)
+- `ta` high temperature alert trigger (`1` = jednorazove spustit alert)
 - `crc` CRC16 packetu
 
 ESP po prijeti validniho packetu odpovi:
@@ -163,11 +188,12 @@ ACK
 - pri vypnutem monitoru muze host poslat `id=1` a displej se uspi
 - pri probuzeni se podsvit plynule vraci zpet
 - overload alert se muze spustit automaticky pri vysokem CPU + GPU load nebo rucne pres `Test alert`
+- `TOTAL POWER` panel ukazuje pouze centralni hodnotu ve W
 
 ## 6) Poznamky
 
-- pokud CPU teplota zustava `N/A`, spust host aplikaci jako Administrator
-- `pw` je jen odhad z dostupnych sensoru, neni to presne mereni ze zasuvky
+- pokud CPU teplota zustava `N/A`, zkontroluj, ze aplikace skutecne bezi jako Administrator
+- `pw` je jen odhad z dostupnych senzoru, neni to presne mereni ze zasuvky
 - pokud se COM port odpoji, aplikace umi auto reconnect
 - aplikace se pri minimalizaci umi schovat do tray
 
@@ -178,4 +204,5 @@ ACK
 - `PcMonitorHost/MainForm.cs` - hlavni okno, COM, nastaveni, debug tlacitka
 - `PcMonitorHost/HardwareMonitorService.cs` - cteni telemetrie z PC
 - `PcMonitorHost/SerialPacketFormatter.cs` - skladani packetu `DATA;...`
+- `PcMonitorHost/TelemetrySmoother.cs` - vyhlazovani telemetrie
 - `Run-PcMonitorHost-Admin.ps1` - spusteni host aplikace jako Administrator

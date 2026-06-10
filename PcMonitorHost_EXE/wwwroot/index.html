@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PC Monitor Host</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="is-empty">
+  <main class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="app-mark">PC</span>
+        <div>
+          <p>ESP32 telemetry bridge</p>
+          <h1>PC Monitor Host</h1>
+        </div>
+      </div>
+      <div class="status-bar">
+        <div id="connectionPill" class="status-pill danger"><i></i><strong>Odpojeno</strong></div>
+        <div class="status-item"><span>Odeslání</span><b id="lastSend">Nikdy</b></div>
+        <div class="status-item"><span>ACK</span><b id="lastAck">Nikdy</b></div>
+        <div class="status-item"><span>Vzorek</span><b id="sampleMs">—</b></div>
+      </div>
+    </header>
+
+    <section class="layout">
+      <aside class="sidebar">
+        <section class="card connection-card">
+          <div class="card-title">
+            <div>
+              <h2>Připojení</h2>
+              <p>Sériový přenos do ESP32</p>
+            </div>
+          </div>
+          <div class="field-grid">
+            <label class="wide-field">COM port<select id="portSelect"></select></label>
+            <label>Rychlost<input id="baudInput" type="number" min="9600" max="2000000" step="9600" value="115200"></label>
+            <label>Interval<input id="intervalInput" type="number" min="100" max="5000" step="25" value="250"></label>
+          </div>
+          <div class="action-row">
+            <button id="refreshPortsBtn" class="secondary">Obnovit</button>
+            <button id="connectBtn" class="primary">Připojit</button>
+          </div>
+        </section>
+
+        <section class="card settings-card">
+          <div class="card-title">
+            <div>
+              <h2>Nastavení</h2>
+              <p>Chování, senzory a start</p>
+            </div>
+          </div>
+          <div class="field-grid">
+            <label>Jazyk<select id="languageSelect"></select></label>
+            <label>Výchozí COM<select id="defaultPortSelect"></select></label>
+            <label>CPU senzor<select id="cpuTempSelect"></select></label>
+            <label>GPU senzor<select id="gpuTempSelect"></select></label>
+          </div>
+          <div class="switch-grid">
+            <label><input id="startupCheck" type="checkbox"><span>Spouštět s Windows</span></label>
+            <label><input id="sleepCheck" type="checkbox"><span>Uspat ESP při vypnutém monitoru</span></label>
+            <label><input id="autoReconnectCheck" type="checkbox"><span>Automaticky připojit</span></label>
+            <label><input id="lowPowerCheck" type="checkbox"><span>Úsporný režim</span></label>
+            <label><input id="tempAlertsCheck" type="checkbox"><span>Teplotní upozornění</span></label>
+          </div>
+          <div class="field-grid numeric">
+            <label>Neaktivita<input id="idleInput" type="number" min="10" max="3600" step="10"></label>
+            <label>Úspora<input id="lowPowerInput" type="number" min="250" max="5000" step="50"></label>
+            <label>CPU alert<input id="cpuAlertInput" type="number" min="50" max="120" step="5"></label>
+            <label>GPU alert<input id="gpuAlertInput" type="number" min="50" max="120" step="5"></label>
+          </div>
+          <button id="saveSettingsBtn" class="primary full">Uložit nastavení</button>
+        </section>
+      </aside>
+
+      <section class="workspace">
+        <section class="hero-panel">
+          <div class="empty-state">
+            <h2>Čekám na telemetrii</h2>
+            <p>Připoj ESP32 a první vzorek se zobrazí tady. Debug zůstává dostupný dole.</p>
+          </div>
+          <div class="metric cpu-card">
+            <span>CPU</span>
+            <strong id="cpuUsage">—</strong>
+            <div class="meter"><i id="cpuBar"></i></div>
+            <small>Teplota <b id="cpuTemp">—</b></small>
+            <small>Jádra <b id="cpuCores">—</b></small>
+          </div>
+          <div class="metric gpu-card">
+            <span>GPU</span>
+            <strong id="gpuUsage">—</strong>
+            <div class="meter cyan"><i id="gpuBar"></i></div>
+            <small>Teplota <b id="gpuTemp">—</b></small>
+            <small>VRAM <b id="vramText">—</b></small>
+          </div>
+          <div class="metric memory-card">
+            <span>Paměť</span>
+            <strong id="ramUsage">—</strong>
+            <div class="meter green"><i id="ramBar"></i></div>
+            <small>RAM <b id="ramText">—</b></small>
+            <small>Pagefile <b id="virtualText">—</b></small>
+          </div>
+          <div class="metric power-card">
+            <span>Spotřeba</span>
+            <strong id="powerText">—</strong>
+            <small>Download <b id="netDown">—</b></small>
+            <small>Upload <b id="netUp">—</b></small>
+          </div>
+        </section>
+
+        <section class="detail-grid">
+          <article class="card disk-card">
+            <div class="card-title inline">
+              <h2>Disky</h2>
+              <strong id="diskCount">0</strong>
+            </div>
+            <div id="diskList" class="disk-list empty">Žádná data</div>
+          </article>
+
+          <article class="card app-card">
+            <div class="card-title inline">
+              <h2>Aplikace</h2>
+              <strong id="appRam">—</strong>
+            </div>
+            <div class="mini-data">
+              <span>Private <b id="appPrivate">—</b></span>
+              <span>Sample <b id="appSample">—</b></span>
+            </div>
+          </article>
+        </section>
+
+        <section class="card debug-card">
+          <div class="debug-top">
+            <div class="tabs">
+              <button data-tab="debug" class="tab active">Debug</button>
+              <button data-tab="packet" class="tab">Paket</button>
+              <button data-tab="log" class="tab">Log</button>
+            </div>
+            <div class="debug-actions">
+              <button id="testWakeBtn" class="secondary">Uspání</button>
+              <button id="testOverloadBtn" class="secondary">Vytížení</button>
+              <button id="testTempBtn" class="secondary">Teplota</button>
+              <button id="clearLogBtn" class="ghost">Vyčistit</button>
+            </div>
+          </div>
+          <pre id="debugPane" class="terminal pane active">-- waiting for data --</pre>
+          <pre id="packetPane" class="terminal pane">-- no packet sent yet --</pre>
+          <pre id="logPane" class="terminal pane">-- log --</pre>
+        </section>
+      </section>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -60,14 +60,17 @@ internal static class AppSettingsStore
         }
 
         int lowPowerInterval = settings.LowPowerIntervalMs;
-        if (lowPowerInterval < 80)
+        if (lowPowerInterval < 250)
         {
-            lowPowerInterval = 80;
+            lowPowerInterval = 250;
         }
         else if (lowPowerInterval > 5000)
         {
             lowPowerInterval = 5000;
         }
+
+        int cpuTempAlert = Math.Clamp(settings.CpuTempAlertC, 50, 120);
+        int gpuTempAlert = Math.Clamp(settings.GpuTempAlertC, 50, 120);
 
         return new AppSettings
         {
@@ -80,7 +83,10 @@ internal static class AppSettingsStore
             IdleSeconds = idleSeconds,
             LowPowerIntervalMs = lowPowerInterval,
             GpuTempPreference = settings.GpuTempPreference,
-            CpuTempPreference = settings.CpuTempPreference
+            CpuTempPreference = settings.CpuTempPreference,
+            TempAlertsEnabled = settings.TempAlertsEnabled,
+            CpuTempAlertC = cpuTempAlert,
+            GpuTempAlertC = gpuTempAlert
         };
     }
 }
